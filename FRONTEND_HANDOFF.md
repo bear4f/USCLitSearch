@@ -138,3 +138,19 @@
 > 3. 视觉上要像一份精心排版的学术出版物或图书馆检索系统，有明确的设计个性，不要通用 SaaS / AI 模板感（避免蓝紫渐变、大圆角卡片、emoji、玻璃拟态）。可以参考「当前设计方向」，也可以提出更好的方案。
 > 4. 同时适配桌面和手机，支持深色模式。
 > 5. 直接输出完整的 `index.html` 代码，不要省略任何部分。
+
+## 补充：检索模式字段（新版后端）
+
+`/api/search` 的返回值新增以下字段，界面需要展示：
+
+| 字段 | 说明 |
+|---|---|
+| `mode` | `keyword` 普通 / `doi` DOI 精确查找 / `multi` 多关键词同时命中 / `doi+keyword` |
+| `dois` | 识别出的 DOI 列表（DOI 模式下结果按此顺序排列） |
+| `missing_dois` | 各库都查不到的 DOI，需醒目提示 |
+| `terms` | 多关键词模式下拆出的关键词 |
+| `results[].hits` | 该条命中了几个关键词，显示为「命中 x/N」，并提供「只看全部关键词命中」筛选 |
+| `results[].kind` | `article` 或 `trial`（临床试验） |
+| `results[].trial` | 临床试验信息：`nct, status, type, phase, conditions, enrollment, has_results` |
+
+数据源新增 `doaj`、`core`（`/api/config` 的 `core_key` 为 false 时禁用该开关）、`ctgov`（临床试验）。
