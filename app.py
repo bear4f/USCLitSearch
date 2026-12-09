@@ -701,7 +701,8 @@ def _src_timeout(s: str) -> float:
 
 
 def _plan(q: str, sources: str, xl: bool = True):
-    chosen = [s for s in sources.split(",") if s in SOURCES and (s != "core" or CORE_API_KEY)]
+    # CORE 必须有 Key；Semantic Scholar 无 Key 时公共额度几乎总是被用光（HTTP 429），直接跳过
+    chosen = [s for s in sources.split(",") if s in SOURCES and (s != "core" or CORE_API_KEY) and (s != "s2" or S2_API_KEY)]
     dois, terms = parse_query(q)
     mode = "doi" if dois and not terms else ("multi" if len(terms) > 1 else "keyword")
     if dois and terms:
@@ -793,7 +794,10 @@ async def _search_iter(q: str, sources: str, n: int, o: Opt = NOOPT, xl: bool = 
             pending.discard(s)
             if isinstance(r, Exception):
                 _SRC_FAIL[s] = time.time()
-                status[s] = "超时" if isinstance(r, (asyncio.TimeoutError, TimeoutError)) else f"失败: {type(r).__name__} {str(r)[:120]}"
+                code = r.response.status_code if isinstance(r, httpx.HTTPStatusError) else None
+                status[s] = ("超时" if isinstance(r, (asyncio.TimeoutError, TimeoutError))
+                             else "限流（HTTP 429）" if code == 429
+                             else f"失败: {f'HTTP {code}' if code else type(r).__name__} {'' if code else str(r)[:120]}".strip())
             else:
                 _SRC_FAIL.pop(s, None)
                 status[s] = len(r)

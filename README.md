@@ -111,7 +111,7 @@ curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh
 | `ACME_EMAIL` | 申请 Let's Encrypt 证书的邮箱 |
 | `CF_API_TOKEN` | Cloudflare API Token（`HTTPS_MODE=cloudflare` 时需要） |
 | `CORE_API_KEY` | [CORE](https://core.ac.uk/services/api) 免费申请；不填则 CORE 不可用 |
-| `S2_API_KEY` | [Semantic Scholar](https://www.semanticscholar.org/product/api) Key；不填时常被限流 |
+| `S2_API_KEY` | [Semantic Scholar](https://www.semanticscholar.org/product/api) Key；不填时该数据源不可用（公共额度几乎总被限流） |
 | `NCBI_API_KEY` | [NCBI](https://account.ncbi.nlm.nih.gov/settings/) Key，可选；不填时 PubMed 每秒最多 3 次请求，服务器会自动排队 |
 | `CONTACT_EMAIL` | 你的邮箱，启用 Unpaywall 并进入 OpenAlex / Crossref 优先队列 |
 | `OPENALEX_API_KEY` | 可选 |

@@ -265,7 +265,7 @@ body.drawer-open .drawer{transform:none;visibility:visible;transition-delay:0s;b
 
 <script>
 const SRC = {openalex:"OpenAlex", crossref:"Crossref", pubmed:"PubMed", europepmc:"Europe PMC", doaj:"DOAJ", core:"CORE", ctgov:"临床试验", arxiv:"arXiv", s2:"Semantic Scholar"};
-const SRC_TIP = {doaj:"开放获取期刊目录，结果均可免费阅读", core:"全球机构仓储的开放全文（需服务器设置 CORE_API_KEY）", ctgov:"ClinicalTrials.gov 临床试验注册库", arxiv:"预印本，偏理工科", s2:"Semantic Scholar，无 Key 时常被限流"};
+const SRC_TIP = {doaj:"开放获取期刊目录，结果均可免费阅读", core:"全球机构仓储的开放全文（需服务器设置 CORE_API_KEY）", ctgov:"ClinicalTrials.gov 临床试验注册库", arxiv:"预印本，偏理工科", s2:"Semantic Scholar（需服务器设置 S2_API_KEY）"};
 const DEFAULT_OFF = ["arxiv", "europepmc"];
 const isOA = x => x.oa_pdfs.length > 0 || x.sources.includes("DOAJ");
 const $ = s => document.querySelector(s);
@@ -293,13 +293,16 @@ $("#srcs").insertAdjacentHTML("beforeend", Object.entries(SRC).map(([k, v]) =>
 const chosen = () => [...document.querySelectorAll("#srcs input:checked:not(:disabled)")].map(i => i.value);
 const remember = () => { localStorage.setItem("ls.srcs", JSON.stringify(chosen())); localStorage.setItem("ls.known", JSON.stringify(Object.keys(SRC))); };
 $("#srcs").addEventListener("change", remember);
-// 服务器没配 CORE_API_KEY 时禁用 CORE
+// 服务器没配 Key 时禁用 CORE / Semantic Scholar（后者无 Key 时几乎总被限流）
 getJSON("/api/config").then(cfg => {
-  if (cfg.core_key) return;
-  const i = document.querySelector('#srcs input[value=core]');
-  i.checked = false; i.disabled = true;
-  i.closest("label").title = "服务器未设置 CORE_API_KEY，暂不可用";
-  i.nextElementSibling.style.textDecoration = "line-through";
+  [["core", cfg.core_key, "CORE_API_KEY"], ["s2", cfg.s2_key, "S2_API_KEY"]].forEach(([k, ok, env]) => {
+    if (ok) return;
+    const i = document.querySelector(`#srcs input[value=${k}]`);
+    if (!i) return;
+    i.checked = false; i.disabled = true;
+    i.closest("label").title = `服务器未设置 ${env}，暂不可用`;
+    i.nextElementSibling.style.textDecoration = "line-through";
+  });
 }).catch(() => {});
 
 document.querySelectorAll("[data-ex]").forEach(b => b.onclick = () => { $("#q").value = b.dataset.ex; $("#f").requestSubmit(); });
@@ -425,10 +428,19 @@ $("#f").onsubmit = e => {
   runSearch(q);
 };
 
+// 失败原因写成人话，鼠标悬停可看
+const SLOW_TIP = {europepmc: "Europe PMC 官方服务器经常要 10 秒以上才响应，已跳过；它收录的文献 PubMed、OpenAlex 基本都有，可以取消勾选"};
+function statusTip(k, v) {
+  v = String(v);
+  if (v === "超时") return SLOW_TIP[k] || `${SRC[k] || k} 响应太慢，已跳过；其他来源的结果不受影响`;
+  if (v.includes("429")) return `${SRC[k] || k} 请求太频繁被限流，稍后再试`;
+  return v;
+}
 function renderStatus(st) {
   $("#srcstat").innerHTML = Object.entries(st).map(([k, v]) => {
     const wait = v === "检索中", bad = !wait && typeof v !== "number";
-    return `<span>${SRC[k] || k}</span><span class="v ${wait ? "wait" : bad ? "bad" : ""}" title="${esc(v)}">${wait ? "" : bad ? (String(v).includes("超时") ? "超时" : "出错") : v}</span>`;
+    const label = String(v).includes("超时") ? "超时" : String(v).includes("429") ? "限流" : "出错";
+    return `<span>${SRC[k] || k}</span><span class="v ${wait ? "wait" : bad ? "bad" : ""}" title="${esc(bad ? statusTip(k, v) : v)}">${wait ? "" : bad ? label : v}</span>`;
   }).join("");
 }
 
