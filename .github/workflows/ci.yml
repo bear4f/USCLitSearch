@@ -75,12 +75,15 @@ jobs:
       - name: 验证运维命令
         run: |
           sudo litsearch status
-          PW=$(sudo grep '^APP_PASSWORD=' /opt/usclitsearch/.env | cut -d= -f2)
-          test -n "$PW"
-          curl -fsS -u "usc:$PW" http://127.0.0.1:8000/api/config
+          echo "默认不需要密码："
+          curl -fsS http://127.0.0.1:8000/ | grep -q LitSearch
           sudo litsearch passwd ci-new-pass
           for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8000/healthz && break; sleep 1; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/)" = 401
           curl -fsS -u usc:ci-new-pass http://127.0.0.1:8000/ | grep -q LitSearch
+          sudo litsearch passwd off
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8000/healthz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8000/ | grep -q LitSearch
           sudo litsearch update
           sudo litsearch info
       - name: 失败时输出日志

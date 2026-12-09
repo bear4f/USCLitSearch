@@ -89,7 +89,6 @@ ensure_env() {
     k="${line%%=*}"
     grep -qE "^${k}=" .env || echo "$line" >> .env
   done < .env.example
-  [ -n "$(getenv APP_PASSWORD)" ] || setenv APP_PASSWORD "$(randpw)"
   mkdir -p data/downloads data/caddy/data data/caddy/config
   chown -R 10001:10001 data/downloads 2>/dev/null || true
 }
@@ -172,9 +171,13 @@ summary() {
   echo
   say "访问信息"
   if [ -n "$d" ] && [ "$(getenv HTTPS_MODE)" != off ]; then echo "  地址：  $(https_url)"; else echo "  地址：  http://$(public_ip):$(port)"; fi
-  echo "  用户名：$(getenv APP_USER)"
-  echo "  密码：  $(getenv APP_PASSWORD)"
-  echo "  （保存在 ${DIR}/.env；litsearch passwd 可重置）"
+  if [ -n "$(getenv APP_PASSWORD)" ]; then
+    echo "  用户名：$(getenv APP_USER)"
+    echo "  密码：  $(getenv APP_PASSWORD)"
+    echo "  （保存在 ${DIR}/.env；litsearch passwd off 可关闭密码）"
+  else
+    echo "  访问密码：未开启，打开网址即可使用（litsearch passwd 可开启）"
+  fi
   echo
   echo "  常用命令：litsearch update | status | logs | domain | port | config | passwd | cert | help"
   port_tips
@@ -237,10 +240,16 @@ case "${1:-help}" in
     up ;;
   passwd)
     ensure_env
-    pw="${2:-$(randpw)}"
-    setenv APP_PASSWORD "$pw"
-    dc up -d --force-recreate litsearch
-    echo "新密码：$pw（用户名 $(getenv APP_USER)）" ;;
+    if [ "${2:-}" = off ]; then
+      setenv APP_PASSWORD ""
+      dc up -d --force-recreate litsearch
+      echo "已关闭访问密码，打开网址即可使用" ;
+    else
+      pw="${2:-$(randpw)}"
+      setenv APP_PASSWORD "$pw"
+      dc up -d --force-recreate litsearch
+      echo "已开启访问密码：用户名 $(getenv APP_USER)，密码 $pw"
+    fi ;;
   backup)
     f="$HOME/usclitsearch-backup-$(date +%Y%m%d-%H%M).tar.gz"
     tar czf "$f" .env data
@@ -266,7 +275,7 @@ case "${1:-help}" in
   port [HTTPS] [HTTP]  更换反代端口；不带参数 = 优先 80/443，被占用时自动换空闲端口
   cert          查看证书有效期
   config        编辑 .env 配置并重启生效
-  passwd [新密码]  重置访问密码（不填则随机生成）
+  passwd [新密码|off]  开启 / 重置访问密码（不填随机生成；off = 关闭密码）
   restart | start | stop
   backup        备份配置、证书和 PDF 缓存到 ~/
   clean-cache   清空已下载的 PDF 缓存

@@ -28,7 +28,7 @@
 curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh | sudo bash
 ```
 
-脚本会自动：安装 Docker → 下载代码到 `/opt/usclitsearch` → 生成随机访问密码 → **引导你配置域名和 HTTPS 证书** → 构建并启动 → 安装 `litsearch` 运维命令。结束时会打印访问地址、用户名和密码。
+脚本会自动：安装 Docker → 下载代码到 `/opt/usclitsearch` → **引导你配置域名和 HTTPS 证书** → 构建并启动 → 安装 `litsearch` 运维命令。结束时会打印访问地址。默认不设访问密码，打开网址即可使用。
 
 再次运行同一条命令等于更新到最新版，不会覆盖已有配置。
 
@@ -78,13 +78,13 @@ curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh
 |---|---|
 | `litsearch update` | 拉取 GitHub 最新代码并重建，**更新只需要这一条** |
 | `litsearch status` | 运行状态、当前版本、PDF 缓存大小 |
-| `litsearch info` | 显示访问地址、用户名、密码 |
+| `litsearch info` | 显示访问地址（和密码，如已开启） |
 | `litsearch domain` | 设置 / 修改域名和 HTTPS 证书（向导） |
 | `litsearch cert` | 查看证书有效期 |
 | `litsearch port [HTTPS] [HTTP]` | 更换反代端口；不带参数自动选空闲端口 |
 | `litsearch logs [caddy]` | 实时日志（加 `caddy` 看反代和证书） |
 | `litsearch config` | 编辑配置（API Key、端口、域名等），保存后自动生效 |
-| `litsearch passwd [新密码]` | 重置访问密码 |
+| `litsearch passwd [新密码|off]` | 开启 / 重置访问密码；`off` 关闭 |
 | `litsearch backup` | 备份配置、证书和 PDF 缓存到 `~/` |
 | `litsearch clean-cache` | 清空 PDF 缓存 |
 | `litsearch restart` / `stop` / `start` | 重启 / 停止 / 启动 |
@@ -96,7 +96,7 @@ curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh
 
 | 变量 | 说明 |
 |---|---|
-| `APP_USER` / `APP_PASSWORD` | 访问账号密码（HTTP Basic）。**公网部署务必设置**，留空则任何人可用 |
+| `APP_USER` / `APP_PASSWORD` | 访问账号密码（HTTP Basic）。默认留空 = 打开即用；`litsearch passwd` 开启，`litsearch passwd off` 关闭 |
 | `PORT` | 对外端口，默认 8000 |
 | `HTTPS_MODE` | `off` / `http`（默认）/ `cloudflare`（可选：用 `CF_API_TOKEN` 做 DNS 验证） |
 | `DOMAIN` | 绑定的域名 |
