@@ -84,7 +84,7 @@ curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh
 | `litsearch port [HTTPS] [HTTP]` | 更换反代端口；不带参数自动选空闲端口 |
 | `litsearch logs [caddy]` | 实时日志（加 `caddy` 看反代和证书） |
 | `litsearch config` | 编辑配置（API Key、端口、域名等），保存后自动生效 |
-| `litsearch passwd [新密码|off]` | 开启 / 重置访问密码；`off` 关闭 |
+| `litsearch passwd [新密码\|off]` | 开启 / 重置访问密码；`off` 关闭 |
 | `litsearch backup` | 备份配置、证书和 PDF 缓存到 `~/` |
 | `litsearch clean-cache` | 清空 PDF 缓存 |
 | `litsearch restart` / `stop` / `start` | 重启 / 停止 / 启动 |
