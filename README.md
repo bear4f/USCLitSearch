@@ -108,6 +108,7 @@ curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh
 | `CONTACT_EMAIL` | 你的邮箱，启用 Unpaywall 并进入 OpenAlex / Crossref 优先队列 |
 | `OPENALEX_API_KEY` | 可选 |
 | `GATEWAY_BASE` | 学校网关地址，默认 `https://yglib.usc.edu.cn` |
+| `DOWNLOAD_TIMEOUT` | 下载 PDF 时每个来源的最长等待秒数，默认 60 |
 | `SOURCE_TIMEOUT` | 单个数据源最长等待秒数，默认 12 |
 | `PIP_INDEX_URL` / `GOPROXY` | 构建镜像时的 pip / Go 源（国内 VPS 可换镜像） |
 

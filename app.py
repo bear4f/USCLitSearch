@@ -22,12 +22,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import html
+import time
 import os
 import re
 import secrets
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urljoin
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -45,6 +46,8 @@ DL_DIR.mkdir(exist_ok=True)
 
 UA = "LitSearch/0.1 (personal academic search tool)" + (f"; mailto:{CONTACT_EMAIL}" if CONTACT_EMAIL else "")
 TIMEOUT = httpx.Timeout(20.0, connect=10.0)
+DL_TIMEOUT = httpx.Timeout(30.0, connect=8.0)   # 下载 PDF：单次读写超时
+DL_EACH = float(os.getenv("DOWNLOAD_TIMEOUT", "60"))  # 每个来源的总时限（秒）
 SOURCE_TIMEOUT = float(os.getenv("SOURCE_TIMEOUT", "12"))  # 单个来源最长等待秒数，超时则跳过
 
 app = FastAPI(title="LitSearch")
@@ -503,9 +506,31 @@ async def search(q: str = Query(..., min_length=2), sources: str = "openalex,cro
             "status": status, "results": results}
 
 
-async def find_oa(c: httpx.AsyncClient, doi: str) -> list[dict]:
-    """针对单个 DOI 汇总所有合法开放全文地址。"""
+async def find_oa(c: httpx.AsyncClient, doi: str, on_cand=None) -> list[dict]:
+    """针对单个 DOI 汇总所有合法开放全文地址。on_cand：每找到一个新地址就立即回调（下载时边查边下）。"""
+    if (hit := _OA_CACHE.get(doi)) and time.time() - hit[0] < 600:
+        if on_cand:
+            for x in hit[1]:
+                on_cand(x)
+        return hit[1]
     cands: list[dict] = []
+    seen: set[str] = set()
+
+    def add(url: str, via: str):
+        if not url or url in seen:
+            return
+        seen.add(url)
+        x = {"url": url, "via": via}
+        cands.append(x)
+        if on_cand:
+            on_cand(x)
+        # PMC / Europe PMC 网页对程序访问会弹人机验证；同一篇文章改走 NLM 官方的 AWS 开放数据集
+        if m := PMC_RE.search(url):
+            add_pmc(m.group(1))
+
+    def add_pmc(num: str | None):
+        if num:
+            add(f"pmc-s3:PMC{num}", "PMC 开放数据集 (NLM 官方, AWS)")
 
     async def unpaywall():
         if not CONTACT_EMAIL:
@@ -514,22 +539,35 @@ async def find_oa(c: httpx.AsyncClient, doi: str) -> list[dict]:
         if r.status_code == 200:
             for loc in r.json().get("oa_locations") or []:
                 if loc.get("url_for_pdf"):
-                    cands.append({"url": loc["url_for_pdf"], "via": f"Unpaywall ({loc.get('host_type')}, {loc.get('version')})"})
+                    add(loc["url_for_pdf"], f"Unpaywall ({loc.get('host_type')}, {loc.get('version')})")
 
     async def openalex():
         r = await c.get(f"https://api.openalex.org/works/doi:{doi}")
         if r.status_code == 200:
+            pm = (r.json().get("ids") or {}).get("pmcid") or ""   # 形如 .../pmc/articles/7102627（可能不带 PMC 前缀）
+            if m := re.search(r"(?:PMC)?(\d{4,})/?$", pm):
+                add_pmc(m.group(1))
             for loc in r.json().get("locations") or []:
                 if loc.get("is_oa") and loc.get("pdf_url"):
-                    cands.append({"url": loc["pdf_url"], "via": f"OpenAlex ({(loc.get('source') or {}).get('display_name', 'repo')})"})
+                    add(loc["pdf_url"], f"OpenAlex ({(loc.get('source') or {}).get('display_name', 'repo')})")
+
+    async def idconv():  # NCBI 官方 DOI → PMCID 转换，很快
+        r = await c.get("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/",
+                        params={"ids": doi, "format": "json", "tool": "litsearch"})
+        if r.status_code == 200:
+            for rec in r.json().get("records") or []:
+                if m := PMC_RE.search(rec.get("pmcid") or ""):
+                    add_pmc(m.group(1))
 
     async def europepmc():
         r = await c.get("https://www.ebi.ac.uk/europepmc/webservices/rest/search",
                         params={"query": f'DOI:"{doi}"', "format": "json", "resultType": "lite"})
         if r.status_code == 200:
             for d in r.json().get("resultList", {}).get("result", []):
-                if d.get("pmcid") and d.get("isOpenAccess") == "Y":
-                    cands.append({"url": f"https://europepmc.org/articles/{d['pmcid']}?pdf=render", "via": "Europe PMC"})
+                if m := PMC_RE.search(d.get("pmcid") or ""):
+                    add_pmc(m.group(1))
+                    if d.get("isOpenAccess") == "Y":
+                        add(f"https://europepmc.org/articles/{d['pmcid']}?pdf=render", "Europe PMC")
 
     async def doaj():
         dq = quote(f'doi:"{doi}"', safe="")
@@ -537,9 +575,8 @@ async def find_oa(c: httpx.AsyncClient, doi: str) -> list[dict]:
         if r.status_code == 200:
             for it in r.json().get("results", []):
                 for l in (it.get("bibjson") or {}).get("link") or []:
-                    if l.get("url"):
-                        kind = (l.get("content_type") or "网页").upper()
-                        cands.append({"url": l["url"], "via": f"DOAJ ({'PDF' if kind == 'PDF' else '网页全文'})"})
+                    kind = (l.get("content_type") or "网页").upper()
+                    add(l.get("url"), f"DOAJ ({'PDF' if kind == 'PDF' else '网页全文'})")
 
     async def core():
         if not CORE_API_KEY:
@@ -549,16 +586,64 @@ async def find_oa(c: httpx.AsyncClient, doi: str) -> list[dict]:
         if r.status_code == 200:
             for w in r.json().get("results", []):
                 if w.get("downloadUrl") and norm_doi(w.get("doi")) == doi:
-                    cands.append({"url": w["downloadUrl"], "via": "CORE (机构仓储)"})
+                    add(w["downloadUrl"], "CORE (机构仓储)")
 
-    await asyncio.gather(*(asyncio.wait_for(f(), SOURCE_TIMEOUT) for f in (unpaywall, openalex, europepmc, doaj, core)),
-                         return_exceptions=True)
-    seen, uniq = set(), []
-    for x in cands:
-        if x["url"] not in seen:
-            seen.add(x["url"])
-            uniq.append(x)
-    return uniq
+    await asyncio.gather(*(asyncio.wait_for(f(), SOURCE_TIMEOUT)
+                           for f in (unpaywall, openalex, idconv, europepmc, doaj, core)), return_exceptions=True)
+    cands.sort(key=lambda x: (not x["url"].startswith("pmc-s3:"), "网页" in x["via"]))
+    _OA_CACHE[doi] = (time.time(), cands)
+    if len(_OA_CACHE) > 2000:
+        _OA_CACHE.pop(next(iter(_OA_CACHE)))
+    return cands
+
+
+PMC_RE = re.compile(r"PMC(\d{4,})", re.I)
+_OA_CACHE: dict[str, tuple[float, list[dict]]] = {}
+PMC_S3 = "https://pmc-oa-opendata.s3.amazonaws.com"
+MAX_PDF = 150 * 1024 * 1024
+CHALLENGE_MARKERS = (b"Just a moment", b"RecaptchaChallenge", b"cf-chl", b"challenge-platform", b"Preparing to download")
+
+
+async def _pmc_s3_url(c: httpx.AsyncClient, pmcid: str) -> str | None:
+    """在 PMC 开放数据集里找该文章最新版本的 PDF。"""
+    r = await c.get(PMC_S3 + "/", params={"list-type": "2", "prefix": f"{pmcid}.", "max-keys": "100"})
+    if r.status_code != 200:
+        return None
+    keys = re.findall(r"<Key>([^<]+\.pdf)</Key>", r.text)
+    main = [k for k in keys if re.fullmatch(rf"{pmcid}\.(\d+)/{pmcid}\.\1\.pdf", k)]
+    pick = max(main or keys, key=lambda k: int(re.search(r"\.(\d+)/", k).group(1)), default=None)
+    return f"{PMC_S3}/{pick}" if pick else None
+
+
+async def _fetch_pdf(c: httpx.AsyncClient, url: str, depth: int = 0) -> bytes:
+    """取回一个 PDF；HTML 落地页里有 citation_pdf_url 时再跟一次。失败抛 ValueError（中文原因）。"""
+    if url.startswith("pmc-s3:"):
+        real = await _pmc_s3_url(c, url[7:])
+        if not real:
+            raise ValueError("开放数据集中没有这篇")
+        url = real
+    async with c.stream("GET", url, headers={"Accept": "application/pdf,text/html;q=0.8,*/*;q=0.5"}) as r:
+        if r.status_code != 200:
+            raise ValueError(f"HTTP {r.status_code}")
+        buf = bytearray()
+        async for chunk in r.aiter_bytes():
+            buf += chunk
+            if len(buf) > MAX_PDF:
+                raise ValueError("文件过大")
+            if len(buf) >= 5 and not buf.startswith(b"%PDF-") and len(buf) > 400_000:
+                break  # 不是 PDF 的大网页，不必下完
+        final = str(r.url)
+    data = bytes(buf)
+    if data.startswith(b"%PDF-"):
+        return data
+    if any(m in data[:20000] for m in CHALLENGE_MARKERS):
+        raise ValueError("站点要求人机验证，需在浏览器中打开")
+    if depth == 0:
+        m = re.search(rb'<meta[^>]+name=["\']citation_pdf_url["\'][^>]+content=["\']([^"\']+)', data, re.I) \
+            or re.search(rb'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']citation_pdf_url', data, re.I)
+        if m:
+            return await _fetch_pdf(c, urljoin(final, html.unescape(m.group(1).decode("utf-8", "ignore"))), 1)
+    raise ValueError("返回的不是 PDF")
 
 
 @app.get("/api/fulltext")
@@ -567,8 +652,17 @@ async def fulltext(doi: str):
     if not doi:
         raise HTTPException(400, "需要 DOI")
     async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": UA}, follow_redirects=True) as c:
-        oa = await find_oa(c, doi)
-        publisher = await resolve_publisher(c, doi)
+        oa, publisher = await asyncio.gather(find_oa(c, doi), resolve_publisher(c, doi))
+
+        async def show(x):  # 开放数据集条目换成可直接在浏览器打开的地址
+            if not x["url"].startswith("pmc-s3:"):
+                return x
+            try:
+                u = await asyncio.wait_for(_pmc_s3_url(c, x["url"][7:]), SOURCE_TIMEOUT)
+            except Exception:
+                u = None
+            return {**x, "url": u} if u else None
+        oa = [x for x in await asyncio.gather(*(show(x) for x in oa)) if x]
     return {
         "doi": doi,
         "oa": oa,
@@ -625,27 +719,66 @@ def safe_name(doi: str) -> str:
 
 @app.get("/api/download")
 async def download(doi: str):
-    """仅下载开放获取 PDF：逐个候选地址尝试，校验 %PDF 头后缓存。"""
+    """仅下载开放获取 PDF：边查找边并发尝试各来源，校验 %PDF 头后缓存。"""
     doi = norm_doi(doi)
     if not doi:
         raise HTTPException(400, "需要 DOI")
     path = DL_DIR / f"{safe_name(doi)}.pdf"
     if path.exists():
         return FileResponse(path, media_type="application/pdf", filename=path.name)
-    async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": UA}, follow_redirects=True) as c:
-        cands = await find_oa(c, doi)
-        cands.sort(key=lambda x: "网页" in x["via"])  # 先试 PDF 直链，网页全文放最后
-        errors = []
-        for cand in cands:
+    errors: list[str] = []
+    async with httpx.AsyncClient(timeout=DL_TIMEOUT, headers={"User-Agent": UA}, follow_redirects=True,
+                                 limits=httpx.Limits(max_connections=12)) as c:
+        async def attempt(cand):
             try:
-                r = await c.get(cand["url"])
-                if r.status_code == 200 and r.content[:5] == b"%PDF-":
-                    path.write_bytes(r.content)
-                    return FileResponse(path, media_type="application/pdf", filename=path.name)
-                errors.append(f"{cand['via']}: HTTP {r.status_code}, 非 PDF")
+                return await asyncio.wait_for(_fetch_pdf(c, cand["url"]), DL_EACH)
+            except asyncio.TimeoutError:
+                errors.append(f"{cand['via']}: 超时")
+            except ValueError as e:
+                errors.append(f"{cand['via']}: {e}")
             except Exception as e:
                 errors.append(f"{cand['via']}: {type(e).__name__}")
-    raise HTTPException(404, {"msg": "服务器无法直接取回 PDF（部分站点有反爬保护）。请点击页面上的开放全文链接在浏览器中打开，或用「经学校网关打开」。", "tried": errors})
+            return None
+
+        # 边查边下：每找到一个来源立刻开始尝试，谁先拿到真 PDF 就用谁
+        tasks: list[asyncio.Task] = []
+        done_q: asyncio.Queue = asyncio.Queue()
+
+        def on_cand(x):
+            t = asyncio.create_task(attempt(x))
+            t.add_done_callback(done_q.put_nowait)
+            tasks.append(t)
+
+        finder = asyncio.create_task(find_oa(c, doi, on_cand))
+        data, cands, finished = None, [], 0
+        try:
+            while True:
+                if finder.done() and finished == len(tasks):
+                    break
+                getter = asyncio.create_task(done_q.get())
+                await asyncio.wait({getter, finder} if not finder.done() else {getter},
+                                   return_when=asyncio.FIRST_COMPLETED)
+                if not getter.done():
+                    getter.cancel()
+                    continue
+                finished += 1
+                t = getter.result()
+                if not t.cancelled() and (data := t.result()):
+                    break
+            if finder.done() and not finder.cancelled() and not finder.exception():
+                cands = finder.result()
+        finally:
+            finder.cancel()
+            for t in tasks:
+                t.cancel()
+    if data:
+        tmp = path.with_suffix(".part")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+        return FileResponse(path, media_type="application/pdf", filename=path.name)
+    browser = [x for x in (cands or _OA_CACHE.get(doi, (0, []))[1]) if not x["url"].startswith("pmc-s3:")]
+    raise HTTPException(404, {"msg": "服务器没能直接取回 PDF（部分站点要求人机验证）。已为你准备好在浏览器中打开的链接。",
+                              "tried": errors, "open_url": browser[0]["url"] if browser else None})
 
 
 # 南华大学智能资源网关「资源导航」中与期刊论文全文相关的平台（2026-12 从导航页读取）。

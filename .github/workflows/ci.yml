@@ -29,6 +29,9 @@ jobs:
           echo; echo "DOI 精确查找应只返回这一篇："
           curl -fsS -u usc:ci-secret "http://127.0.0.1:8000/api/search?q=10.7759/cureus.5283&sources=openalex,crossref,pubmed" \
             | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['mode'], d['status']); assert d['mode']=='doi'; assert all(r['doi']=='10.7759/cureus.5283' for r in d['results'])"
+          echo "开放获取 PDF 下载（PMC 开放数据集）："
+          curl -fsS -u usc:ci-secret -o t.pdf "http://127.0.0.1:8000/api/download?doi=10.1093/asjof/ojag043"
+          head -c 5 t.pdf | grep -q '%PDF'
           echo "多关键词检索："
           curl -fsS -u usc:ci-secret "http://127.0.0.1:8000/api/search?q=rhinoplasty;anxiety&sources=pubmed,doaj&n=3" \
             | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['mode'], d['terms'], d['status']); assert d['mode']=='multi'"

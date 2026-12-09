@@ -475,13 +475,16 @@ function closeDrawer() {
 
 async function download(btn) {
   const doi = btn.dataset.dl, old = btn.textContent;
-  btn.disabled = true; btn.textContent = "正在下载…";
+  btn.disabled = true; btn.textContent = "正在从多个来源获取…";
   $("#d-dlerr").innerHTML = "";
   try {
     const r = await fetch(`/api/download?doi=${encodeURIComponent(doi)}`);
     if (!r.ok) {
       const d = (await r.json().catch(() => ({}))).detail || {};
-      $("#d-dlerr").innerHTML = `<div class="err">${esc(d.msg || "下载失败")}${d.tried?.length ? `<ul>${d.tried.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}</div>`;
+      $("#d-dlerr").innerHTML = `<div class="err">${esc(d.msg || "下载失败")}`
+        + (d.open_url ? `<p style="margin:.6em 0"><a class="btn primary" href="${esc(d.open_url)}" target="_blank" rel="noopener noreferrer">在浏览器中打开全文 ↗</a></p>` : "")
+        + (d.tried?.length ? `<details><summary>尝试过的来源（${d.tried.length}）</summary><ul>${d.tried.map(t => `<li>${esc(t)}</li>`).join("")}</ul></details>` : "")
+        + `</div>`;
       return;
     }
     const blob = await r.blob();
