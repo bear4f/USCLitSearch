@@ -19,29 +19,55 @@ jobs:
 
       - name: 启动并自检
         run: |
-          docker run -d --name t -p 8000:8000 -e APP_PASSWORD=ci-secret usclitsearch:ci
+          docker run -d --name lit-ci -p 8000:8000 -e APP_PASSWORD=ci-secret usclitsearch:ci
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/healthz && break; sleep 1; done
           echo; echo "未登录访问首页应为 401："
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/)" = 401
           echo "带密码访问应为 200："
           curl -fsS -u usc:ci-secret http://127.0.0.1:8000/ | grep -q LitSearch
           curl -fsS -u usc:ci-secret http://127.0.0.1:8000/api/config
-          echo; echo "检索接口（外部 API 可能限流，只检查接口能返回 JSON）："
-          curl -fsS -u usc:ci-secret "http://127.0.0.1:8000/api/search?q=rhinoplasty&sources=doaj,ctgov&n=3" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['status'])"
+          echo; echo "DOI 精确查找应只返回这一篇："
+          curl -fsS -u usc:ci-secret "http://127.0.0.1:8000/api/search?q=10.7759/cureus.5283&sources=openalex,crossref,pubmed" \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['mode'], d['status']); assert d['mode']=='doi'; assert all(r['doi']=='10.7759/cureus.5283' for r in d['results'])"
+          echo "多关键词检索："
+          curl -fsS -u usc:ci-secret "http://127.0.0.1:8000/api/search?q=rhinoplasty;anxiety&sources=pubmed,doaj&n=3" \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['mode'], d['terms'], d['status']); assert d['mode']=='multi'"
 
       - name: 失败时输出日志
         if: failure()
-        run: docker logs t || true
+        run: docker logs lit-ci || true
 
-  install-script:
-    # 在干净的 Ubuntu 上完整跑一遍一键安装脚本 + 更新命令
+  caddy:
+    # 检查两种 HTTPS 模式的反代配置都能被 Caddy 正确解析
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: 运行 install.sh
+      - name: compose 配置检查
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          docker compose --profile https config -q
+          docker compose --profile https-cf config -q
+      - name: HTTP-01 模式 Caddyfile
+        run: |
+          docker run --rm -e DOMAIN=lit.example.com -e ACME_EMAIL=admin@example.com \
+            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+      - name: 构建带 Cloudflare 插件的 Caddy 并检查配置
+        run: |
+          docker build -t caddy-cf:ci deploy -f deploy/Dockerfile.caddy
+          docker run --rm caddy-cf:ci caddy list-modules | grep dns.providers.cloudflare
+          docker run --rm -e DOMAIN=lit.example.com -e ACME_EMAIL=admin@example.com -e CF_API_TOKEN=dummy \
+            -v "$PWD/deploy/Caddyfile.cloudflare:/etc/caddy/Caddyfile:ro" caddy-cf:ci caddy validate --config /etc/caddy/Caddyfile
+
+  install-script:
+    # 在干净的 Ubuntu 上完整跑一遍一键安装脚本 + 运维命令
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 运行 install.sh（无人值守）
         run: |
           git checkout -B ci
-          sudo INSTALL_DIR=/opt/usclitsearch REPO_URL="$GITHUB_WORKSPACE" BRANCH=ci bash install.sh
+          sudo NONINTERACTIVE=1 INSTALL_DIR=/opt/usclitsearch REPO_URL="$GITHUB_WORKSPACE" BRANCH=ci bash install.sh
       - name: 验证运维命令
         run: |
           sudo litsearch status
@@ -49,11 +75,10 @@ jobs:
           test -n "$PW"
           curl -fsS -u "usc:$PW" http://127.0.0.1:8000/api/config
           sudo litsearch passwd ci-new-pass
-          sleep 5
           for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8000/healthz && break; sleep 1; done
           curl -fsS -u usc:ci-new-pass http://127.0.0.1:8000/ | grep -q LitSearch
-          sudo git config --global --add safe.directory /opt/usclitsearch
           sudo litsearch update
+          sudo litsearch info
       - name: 失败时输出日志
         if: failure()
         run: sudo docker logs usclitsearch || true

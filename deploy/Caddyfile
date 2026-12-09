@@ -1,0 +1,9 @@
+# HTTP-01 验证：域名在 Cloudflare 上为「仅 DNS」（灰色云朵），或橙色云朵但关闭「始终使用 HTTPS」
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy litsearch:8000
+}

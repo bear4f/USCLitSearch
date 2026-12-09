@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html
 import os
 import re
 import secrets
@@ -88,7 +89,7 @@ def norm_title(t: str | None) -> str:
 
 
 def strip_tags(s: str | None) -> str:
-    return re.sub(r"<[^>]+>", "", s or "").strip()
+    return html.unescape(re.sub(r"<[^>]+>", "", s or "")).replace("\r", "").strip()
 
 
 def gateway_url(url: str) -> str:
@@ -115,7 +116,10 @@ def rec(**kw) -> dict:
 
 # ---------------------------------------------------------------- sources
 async def src_openalex(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
-    params = {"search": q, "per-page": n}
+    return await _openalex(c, {"search": q, "per-page": n})
+
+
+async def _openalex(c: httpx.AsyncClient, params: dict) -> list[dict]:
     if CONTACT_EMAIL:
         params["mailto"] = CONTACT_EMAIL
     if OPENALEX_API_KEY:
@@ -156,17 +160,18 @@ async def src_crossref(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
         params["mailto"] = CONTACT_EMAIL
     r = await c.get("https://api.crossref.org/works", params=params)
     r.raise_for_status()
-    out = []
-    for it in r.json()["message"]["items"]:
-        parts = (it.get("issued") or {}).get("date-parts") or [[None]]
-        out.append(rec(
-            title=(it.get("title") or [""])[0],
-            authors=[f"{a.get('given', '')} {a.get('family', '')}".strip() for a in (it.get("author") or [])[:8]],
-            year=parts[0][0], venue=(it.get("container-title") or [""])[0],
-            doi=norm_doi(it.get("DOI")), abstract=strip_tags(it.get("abstract")),
-            cited_by=it.get("is-referenced-by-count"), landing=it.get("URL"), sources=["Crossref"],
-        ))
-    return out
+    return [_crossref_item(it) for it in r.json()["message"]["items"]]
+
+
+def _crossref_item(it: dict) -> dict:
+    parts = (it.get("issued") or {}).get("date-parts") or [[None]]
+    return rec(
+        title=(it.get("title") or [""])[0],
+        authors=[f"{a.get('given', '')} {a.get('family', '')}".strip() for a in (it.get("author") or [])[:8]],
+        year=parts[0][0], venue=(it.get("container-title") or [""])[0],
+        doi=norm_doi(it.get("DOI")), abstract=strip_tags(it.get("abstract")),
+        cited_by=it.get("is-referenced-by-count"), landing=it.get("URL"), sources=["Crossref"],
+    )
 
 
 async def src_pubmed(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
@@ -242,18 +247,22 @@ async def src_s2(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
                     params={"query": q, "limit": n,
                             "fields": "title,authors,year,venue,externalIds,openAccessPdf,abstract,citationCount"})
     r.raise_for_status()
-    out = []
-    for p in r.json().get("data", []):
-        ex = p.get("externalIds") or {}
-        pdf = (p.get("openAccessPdf") or {}).get("url")
-        out.append(rec(
-            title=p.get("title") or "", authors=[a["name"] for a in (p.get("authors") or [])[:8]],
-            year=p.get("year"), venue=p.get("venue") or "", doi=norm_doi(ex.get("DOI")),
-            pmid=ex.get("PubMed"), pmcid=("PMC" + ex["PubMedCentral"]) if ex.get("PubMedCentral") else None,
-            arxiv=ex.get("ArXiv"), abstract=p.get("abstract") or "", cited_by=p.get("citationCount"),
-            oa_pdfs=[pdf] if pdf else [], sources=["SemanticScholar"],
-        ))
-    return out
+    return [_s2_paper(p) for p in r.json().get("data", [])]
+
+
+S2_FIELDS = "title,authors,year,venue,externalIds,openAccessPdf,abstract,citationCount"
+
+
+def _s2_paper(p: dict) -> dict:
+    ex = p.get("externalIds") or {}
+    pdf = (p.get("openAccessPdf") or {}).get("url")
+    return rec(
+        title=p.get("title") or "", authors=[a["name"] for a in (p.get("authors") or [])[:8]],
+        year=p.get("year"), venue=p.get("venue") or "", doi=norm_doi(ex.get("DOI")),
+        pmid=ex.get("PubMed"), pmcid=("PMC" + ex["PubMedCentral"]) if ex.get("PubMedCentral") else None,
+        arxiv=ex.get("ArXiv"), abstract=p.get("abstract") or "", cited_by=p.get("citationCount"),
+        oa_pdfs=[pdf] if pdf else [], sources=["SemanticScholar"],
+    )
 
 
 async def src_doaj(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
@@ -348,6 +357,67 @@ SOURCES = {
 }
 
 
+
+# ---------------------------------------------------------------- 查询解析
+DOI_RE = re.compile(r"10\.\d{4,9}/[^\s\"<>，；、]+", re.I)
+TERM_SPLIT = re.compile(r"\s*(?:[;；,，、|\n]+|\s+AND\s+|\s\+\s)\s*", re.I)
+
+
+def parse_query(q: str) -> tuple[list[str], list[str]]:
+    """拆出 DOI 和关键词组：
+    - 文本里所有 DOI（可带 https://doi.org/ 或 doi: 前缀，可一次粘贴多个）
+    - 其余部分按 ; ， 、 | 换行 AND 分成多个关键词组，要求同时命中"""
+    q = re.sub(r"https?://(dx\.)?doi\.org/", " ", q, flags=re.I)
+    q = re.sub(r"\bdoi:\s*", " ", q, flags=re.I)
+    dois = [norm_doi(d.rstrip(".,;)]}")) for d in DOI_RE.findall(q)]
+    rest = DOI_RE.sub(" ", q)
+    terms = [t.strip() for t in TERM_SPLIT.split(rest) if t and t.strip()]
+    return list(dict.fromkeys(d for d in dois if d)), terms
+
+
+def and_query(src: str, terms: list[str]) -> str:
+    """把多个关键词组翻译成各数据源的「同时包含」语法；不支持布尔的源退化为空格连接。"""
+    if len(terms) == 1:
+        return terms[0]
+    if src == "arxiv":
+        return " AND ".join(f'all:"{t}"' if " " in t else f"all:{t}" for t in terms)
+    if src in ("pubmed", "europepmc", "openalex", "doaj", "core", "ctgov"):
+        return " AND ".join(f"({t})" for t in terms)
+    return " ".join(terms)
+
+
+def term_hits(r: dict, terms: list[str]) -> int:
+    """统计标题 + 摘要里命中了几个关键词组（一组里的每个词都要出现）。"""
+    text = f"{r.get('title', '')} {r.get('abstract', '')}".lower()
+    return sum(all(w in text for w in t.lower().split()) for t in terms)
+
+
+async def doi_lookup(c: httpx.AsyncClient, src: str, dois: list[str]) -> list[dict]:
+    """按 DOI 精确查找（不做模糊匹配）。不支持 DOI 查找的源返回空。"""
+    if src == "openalex":
+        return await _openalex(c, {"filter": "doi:" + "|".join(dois), "per-page": 50})
+    if src == "crossref":
+        async def one(d):
+            r = await c.get(f"https://api.crossref.org/works/{quote(d, safe='/')}")
+            return [_crossref_item(r.json()["message"])] if r.status_code == 200 else []
+        return [x for part in await asyncio.gather(*map(one, dois)) for x in part]
+    if src == "pubmed":
+        return await src_pubmed(c, " OR ".join(f"{d}[doi]" for d in dois), len(dois) * 2)
+    if src == "europepmc":
+        return await src_europepmc(c, " OR ".join(f'DOI:"{d}"' for d in dois), len(dois) * 2)
+    if src == "s2":
+        headers = {"x-api-key": S2_API_KEY} if S2_API_KEY else {}
+        r = await c.post("https://api.semanticscholar.org/graph/v1/paper/batch", params={"fields": S2_FIELDS},
+                         json={"ids": [f"DOI:{d}" for d in dois]}, headers=headers)
+        r.raise_for_status()
+        return [_s2_paper(p) for p in r.json() if p]
+    if src == "doaj":
+        return [x for part in await asyncio.gather(*(src_doaj(c, d, 3) for d in dois)) for x in part]
+    if src == "core":
+        return await src_core(c, " OR ".join(f'doi:"{d}"' for d in dois), len(dois) * 2)
+    return []
+
+
 def merge(results: list[dict]) -> list[dict]:
     """按 DOI（或标题）去重合并，保留信息最全的字段。"""
     merged: dict[str, dict] = {}
@@ -389,10 +459,24 @@ def merge(results: list[dict]) -> list[dict]:
 @app.get("/api/search")
 async def search(q: str = Query(..., min_length=2), sources: str = "openalex,crossref,pubmed,europepmc,doaj,ctgov",
                  n: int = Query(15, ge=1, le=50)):
+    """三种检索方式自动识别：
+    1. 输入里有 DOI → 按 DOI 精确查找（可一次粘贴多个）
+    2. 关键词用 ; ， 、 | 或 AND 分隔 → 多关键词「同时命中」
+    3. 其他 → 普通关键词检索"""
     chosen = [s for s in sources.split(",") if s in SOURCES]
+    dois, terms = parse_query(q)
+    mode = "doi" if dois and not terms else ("multi" if len(terms) > 1 else "keyword")
+    if dois and terms:
+        mode = "doi+keyword"
     async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": UA}, follow_redirects=True) as c:
-        tasks = [asyncio.wait_for(SOURCES[s](c, q, n), SOURCE_TIMEOUT) for s in chosen]
-        res = await asyncio.gather(*tasks, return_exceptions=True)
+        async def run(s):
+            out = []
+            if dois:
+                out += await doi_lookup(c, s, dois)
+            if terms:
+                out += await SOURCES[s](c, and_query(s, terms), n)
+            return out
+        res = await asyncio.gather(*(asyncio.wait_for(run(s), SOURCE_TIMEOUT) for s in chosen), return_exceptions=True)
     status, flat = {}, []
     for s, r in zip(chosen, res):
         if isinstance(r, Exception):
@@ -400,7 +484,23 @@ async def search(q: str = Query(..., min_length=2), sources: str = "openalex,cro
         else:
             status[s] = len(r)
             flat.extend(r)
-    return {"query": q, "status": status, "results": merge(flat)}
+    if mode == "doi":
+        # 只保留 DOI 完全一致的记录，按输入顺序排列
+        flat = [r for r in flat if r["doi"] in dois]
+    results = merge(flat)
+    if dois:
+        order = {d: i for i, d in enumerate(dois)}
+        results.sort(key=lambda r: order.get(r["doi"], len(order)))
+    if len(terms) > 1:
+        for r in results:
+            r["hits"] = term_hits(r, terms)
+        exact = [r for r in results if r.get("doi") in dois]
+        rest = sorted((r for r in results if r.get("doi") not in dois), key=lambda r: -r["hits"])  # 稳定排序
+        results = exact + rest
+    found = {r["doi"] for r in results}
+    return {"query": q, "mode": mode, "dois": dois, "terms": terms,
+            "missing_dois": [d for d in dois if d not in found],
+            "status": status, "results": results}
 
 
 async def find_oa(c: httpx.AsyncClient, doi: str) -> list[dict]:

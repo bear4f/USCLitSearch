@@ -9,24 +9,45 @@ services:
     restart: unless-stopped
     env_file: .env
     ports:
-      # 启用 HTTPS（填了 DOMAIN）时只监听本机，由 Caddy 对外
+      # 启用 HTTPS 后 BIND_ADDR=127.0.0.1，只让 Caddy 对外
       - "${BIND_ADDR:-0.0.0.0}:${PORT:-8000}:8000"
     volumes:
       - ./data/downloads:/app/downloads
 
-  # 可选：自动申请 HTTPS 证书。用法：.env 里填 DOMAIN，然后
-  #   docker compose --profile https up -d
+  # HTTPS_MODE=http：官方 Caddy，HTTP-01 验证
   caddy:
     image: caddy:2-alpine
     profiles: ["https"]
     container_name: usclitsearch-caddy
     restart: unless-stopped
     depends_on: [litsearch]
-    ports:
-      - "80:80"
-      - "443:443"
+    ports: ["80:80", "443:443"]
     environment:
       DOMAIN: ${DOMAIN:-}
+      ACME_EMAIL: ${ACME_EMAIL:-}
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./data/caddy:/data
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy/data:/data
+      - ./data/caddy/config:/config
+
+  # HTTPS_MODE=cloudflare：带 Cloudflare 插件的 Caddy，DNS-01 验证
+  caddy-cf:
+    build:
+      context: ./deploy
+      dockerfile: Dockerfile.caddy
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
+    image: usclitsearch-caddy-cf:latest
+    profiles: ["https-cf"]
+    container_name: usclitsearch-caddy-cf
+    restart: unless-stopped
+    depends_on: [litsearch]
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:-}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
+    volumes:
+      - ./deploy/Caddyfile.cloudflare:/etc/caddy/Caddyfile:ro
+      - ./data/caddy/data:/data
+      - ./data/caddy/config:/config

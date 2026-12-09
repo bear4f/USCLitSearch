@@ -1,0 +1,13 @@
+# DNS-01 验证：通过 Cloudflare API 写 TXT 记录申请证书，橙色云朵（代理）下最稳
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1
+	}
+	encode gzip
+	reverse_proxy litsearch:8000
+}

@@ -1,0 +1,8 @@
+# 带 Cloudflare DNS 插件的 Caddy（仅 HTTPS_MODE=cloudflare 时构建）
+FROM caddy:2-builder AS builder
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
+RUN xcaddy build --with github.com/caddy-dns/cloudflare
+
+FROM caddy:2-alpine
+COPY --from=builder /usr/bin/caddy /usr/bin/caddy

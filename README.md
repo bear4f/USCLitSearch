@@ -7,6 +7,15 @@
 - **学校数据库**：生成 `yglib.usc.edu.cn/go?url=…` 网关链接，直达知网、超星发现、EBSCO、本地 PubMed、中科医库、纬度文献互助等，在你自己的浏览器里登录。
 - **引用**：一键复制 GB/T 7714 格式。
 
+### 检索写法
+
+| 输入 | 方式 |
+|---|---|
+| `10.1093/asjof/ojag043` | **DOI 精确查找**：只返回这一篇（可带 `https://doi.org/`、`doi:` 前缀） |
+| `10.1093/asjof/ojag043 10.7759/cureus.5283` | 多个 DOI 一起查，按输入顺序列出；查不到的会单独提示 |
+| `rhinoplasty; anxiety; depression` | **多关键词同时命中**：用 `;` `，` `、` `\|` 或 `AND` 分隔，命中越多越靠前，可勾选「只看全部关键词命中」 |
+| `rhinoplasty patient satisfaction` | 普通关键词检索 |
+
 > 服务器**不保存、不代用**任何人的网关账号密码；网关登录只发生在每个使用者自己的浏览器里。请遵守学校电子资源使用规定，不要批量下载。
 
 ---
@@ -19,7 +28,9 @@
 curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh | sudo bash
 ```
 
-脚本会自动：安装 Docker → 下载代码到 `/opt/usclitsearch` → 生成随机访问密码 → 构建并启动 → 安装 `litsearch` 运维命令。结束时会打印访问地址、用户名和密码。
+脚本会自动：安装 Docker → 下载代码到 `/opt/usclitsearch` → 生成随机访问密码 → **引导你配置域名和 HTTPS 证书** → 构建并启动 → 安装 `litsearch` 运维命令。结束时会打印访问地址、用户名和密码。
+
+再次运行同一条命令等于更新到最新版，不会覆盖已有配置。
 
 **国内 VPS** 访问 GitHub / Docker 较慢时：
 
@@ -28,11 +39,31 @@ git clone https://github.com/bear4f/USCLitSearch.git /opt/usclitsearch
 cd /opt/usclitsearch && DOCKER_MIRROR=Aliyun bash install.sh
 ```
 
-再在 `.env` 里设置 `PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple` 加速构建（`litsearch config`）。
+再用 `litsearch config` 设置 `PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`、`GOPROXY=https://goproxy.cn,direct` 加速构建。
 
-### HTTPS（可选）
+### 域名反代与 HTTPS 证书
 
-把域名解析到 VPS，安装时填入域名即可（或之后 `litsearch config` 里设置 `DOMAIN=你的域名`、`BIND_ADDR=127.0.0.1`），会自动用 Caddy 申请 Let's Encrypt 证书。需要放行 80 / 443 端口。
+安装向导会问三件事：**域名**、**申请证书的邮箱**、**Cloudflare 上是灰色云朵还是橙色云朵**。之后由 Caddy 自动向 Let's Encrypt 申请证书，证书 90 天有效，**到期前约 30 天自动续期**，不需要任何操作。
+
+| Cloudflare 设置 | 选项 | 说明 |
+|---|---|---|
+| 灰色云朵「仅 DNS」 | 1 · HTTP 验证 | 最简单，只要 80 端口能访问 |
+| 橙色云朵「已代理」 | 2 · DNS 验证（推荐） | 需要一个 Cloudflare API Token：我的个人资料 → API 令牌 → 创建令牌 →「编辑区域 DNS」模板 |
+
+Cloudflare 上还需要：
+
+- A 记录指向 VPS 的 IP；
+- SSL/TLS 加密模式选 **完全（严格）Full (strict)**。不要选「灵活 Flexible」，否则会无限重定向；
+- VPS 防火墙 / 安全组放行 TCP **80、443**。
+
+以后要换域名或改证书方式：`litsearch domain`。查看证书有效期：`litsearch cert`。证书申请失败时看 `litsearch logs caddy`。
+
+无人值守安装（不弹问题）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh | sudo NONINTERACTIVE=1 \
+  DOMAIN=lit.example.com ACME_EMAIL=you@example.com HTTPS_MODE=cloudflare CF_API_TOKEN=你的令牌 bash
+```
 
 ## 日常维护
 
@@ -40,15 +71,18 @@ cd /opt/usclitsearch && DOCKER_MIRROR=Aliyun bash install.sh
 |---|---|
 | `litsearch update` | 拉取 GitHub 最新代码并重建，**更新只需要这一条** |
 | `litsearch status` | 运行状态、当前版本、PDF 缓存大小 |
-| `litsearch logs` | 实时日志 |
+| `litsearch info` | 显示访问地址、用户名、密码 |
+| `litsearch domain` | 设置 / 修改域名和 HTTPS 证书（向导） |
+| `litsearch cert` | 查看证书有效期 |
+| `litsearch logs [caddy]` | 实时日志（加 `caddy` 看反代和证书） |
 | `litsearch config` | 编辑配置（API Key、端口、域名等），保存后自动生效 |
 | `litsearch passwd [新密码]` | 重置访问密码 |
-| `litsearch backup` | 备份配置和 PDF 缓存到 `~/` |
+| `litsearch backup` | 备份配置、证书和 PDF 缓存到 `~/` |
 | `litsearch clean-cache` | 清空 PDF 缓存 |
 | `litsearch restart` / `stop` / `start` | 重启 / 停止 / 启动 |
 | `litsearch uninstall` | 删除容器（保留代码和数据） |
 
-重新运行 `install.sh` 也等于一次更新，不会覆盖已有的 `.env`。
+更新时新版本增加的配置项会自动补进 `.env`，原有的值不会被覆盖。
 
 ## 配置项（`.env`）
 
@@ -56,14 +90,17 @@ cd /opt/usclitsearch && DOCKER_MIRROR=Aliyun bash install.sh
 |---|---|
 | `APP_USER` / `APP_PASSWORD` | 访问账号密码（HTTP Basic）。**公网部署务必设置**，留空则任何人可用 |
 | `PORT` | 对外端口，默认 8000 |
-| `DOMAIN` | 域名，填了并用 `--profile https` 启动时自动 HTTPS |
+| `HTTPS_MODE` | `off` / `http`（HTTP-01）/ `cloudflare`（DNS-01） |
+| `DOMAIN` | 绑定的域名 |
+| `ACME_EMAIL` | 申请 Let's Encrypt 证书的邮箱 |
+| `CF_API_TOKEN` | Cloudflare API Token（`HTTPS_MODE=cloudflare` 时需要） |
 | `CORE_API_KEY` | [CORE](https://core.ac.uk/services/api) 免费申请；不填则 CORE 不可用 |
 | `S2_API_KEY` | [Semantic Scholar](https://www.semanticscholar.org/product/api) Key；不填时常被限流 |
 | `CONTACT_EMAIL` | 你的邮箱，启用 Unpaywall 并进入 OpenAlex / Crossref 优先队列 |
 | `OPENALEX_API_KEY` | 可选 |
 | `GATEWAY_BASE` | 学校网关地址，默认 `https://yglib.usc.edu.cn` |
 | `SOURCE_TIMEOUT` | 单个数据源最长等待秒数，默认 12 |
-| `PIP_INDEX_URL` | 构建镜像时的 pip 源 |
+| `PIP_INDEX_URL` / `GOPROXY` | 构建镜像时的 pip / Go 源（国内 VPS 可换镜像） |
 
 ## 本地开发
 

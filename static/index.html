@@ -50,6 +50,13 @@ button,input,select{font:inherit;color:inherit}
 .chip input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
 .examples{margin:26px 0 14vh;font-size:13px;color:var(--mute)}
 .examples button{border:0;background:none;padding:0;margin:0 14px 0 6px;cursor:pointer;color:var(--ink2);border-bottom:1px dotted var(--rule2)}
+.tips{margin-top:12px;font-size:12.5px;color:var(--mute);max-width:760px;line-height:1.7}
+.tips code,.modebar code{font-family:var(--mono);font-size:12px;background:var(--sheet);border:1px solid var(--rule);padding:0 4px;border-radius:2px;color:var(--ink2)}
+.modebar{font-size:13px;color:var(--ink2);padding:0 0 12px;line-height:1.8}
+.modebar .tag{font-size:11px;letter-spacing:.1em;font-weight:600;color:var(--accent);margin-right:8px}
+.modebar .miss{color:var(--warn)}
+.hits{font-family:var(--mono);font-size:11.5px;color:var(--mute)}
+.hits.full{color:var(--ok)}
 .examples button:hover{color:var(--accent);border-color:var(--accent)}
 
 body.searched .hero{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--paper) 92%,transparent);backdrop-filter:saturate(1.2) blur(8px)}
@@ -171,12 +178,13 @@ body.drawer-open .drawer{transform:none;visibility:visible;transition-delay:0s;b
     <h1 class="headline">查文献，<em>取全文</em>。</h1>
     <p class="lede">一次检索 OpenAlex、Crossref、PubMed、Europe PMC、DOAJ、CORE 等学术库和临床试验注册库。开放全文直接下载，付费全文经学校网关、用你自己的账号打开。</p>
     <form id="f" class="search" autocomplete="off">
-      <input id="q" type="search" placeholder="关键词、标题或 DOI" aria-label="检索词" autofocus>
+      <input id="q" type="search" placeholder="关键词、标题或 DOI（多个关键词用 ; 分隔）" aria-label="检索词" autofocus>
       <span class="kbd" title="按 / 聚焦检索框">/</span>
       <button>检索</button>
     </form>
     <div class="srcs" id="srcs"><span class="lbl">数据源</span></div>
-    <div class="examples">试试：<button data-ex="rhinoplasty patient satisfaction">rhinoplasty patient satisfaction</button><button data-ex="鼻整形 心理">鼻整形 心理</button><button data-ex="10.1038/s41586-021-03819-2">一个 DOI</button></div>
+    <div class="examples">试试：<button data-ex="rhinoplasty patient satisfaction">rhinoplasty patient satisfaction</button><button data-ex="鼻整形 心理">鼻整形 心理</button><button data-ex="rhinoplasty; anxiety; depression">多关键词同时命中</button><button data-ex="10.1093/asjof/ojag043 10.7759/cureus.5283">多个 DOI</button>
+      <div class="tips">检索规则：直接粘贴 DOI（可多个）→ 精确查找这几篇；关键词之间用 <code>;</code> <code>，</code> <code>、</code> 或 <code>AND</code> 分隔 → 要求同时命中；其余按普通关键词检索。</div></div>
   </div>
 </header>
 
@@ -198,6 +206,7 @@ body.drawer-open .drawer{transform:none;visibility:visible;transition-delay:0s;b
       <span class="eyebrow">筛选</span>
       <label><input type="checkbox" id="oaOnly"> 只看开放全文</label>
       <label><input type="checkbox" id="absOnly"> 只看有摘要</label>
+      <label id="allHitWrap" hidden><input type="checkbox" id="allHit"> 只看全部关键词命中</label>
       <div class="years" style="margin-top:8px"><input id="y1" inputmode="numeric" placeholder="起始年"><span>–</span><input id="y2" inputmode="numeric" placeholder="截止年"></div>
     </section>
     <section class="stat">
@@ -207,6 +216,7 @@ body.drawer-open .drawer{transform:none;visibility:visible;transition-delay:0s;b
   </aside>
   <div>
     <div class="school" id="cn" hidden></div>
+    <div class="modebar" id="modebar" hidden></div>
     <div class="summary" id="summary"></div>
     <ol class="list" id="list"></ol>
   </div>
@@ -228,7 +238,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const isZh = s => /[一-鿿]/.test(s || "");
 const ext = 'target="_blank" rel="noopener noreferrer"';
-let RES = [], Q = "", T = 0, CUR = -1;
+let RES = [], Q = "", T = 0, CUR = -1, META = {};
 
 async function getJSON(u) {
   const r = await fetch(u);
@@ -268,6 +278,7 @@ $("#f").onsubmit = async e => {
   document.body.classList.add("searched");
   $("#main").hidden = false;
   $("#cn").hidden = true;
+  $("#modebar").hidden = true;
   $("#srcstat").innerHTML = "";
   $("#summary").innerHTML = `<span>正在检索 ${s.length} 个数据源…</span>`;
   $("#list").innerHTML = Array.from({length: 4}, () =>
@@ -282,6 +293,8 @@ $("#f").onsubmit = async e => {
     if (Q !== q) return;
     T = (performance.now() - t0) / 1000;
     RES = r.results;
+    META = r;
+    renderMode(r);
     renderSchool(cn, q);
     $("#srcstat").innerHTML = Object.entries(r.status).map(([k, v]) => {
       const bad = typeof v !== "number";
@@ -293,6 +306,22 @@ $("#f").onsubmit = async e => {
     $("#list").innerHTML = `<li class="empty">检索失败（${esc(err.message)}）。请确认本地服务仍在运行。</li>`;
   }
 };
+
+function renderMode(r) {
+  const bar = $("#modebar"), multi = (r.terms || []).length > 1;
+  $("#allHitWrap").hidden = !multi;
+  if (!multi) $("#allHit").checked = false;
+  let h = "";
+  if (r.dois?.length) {
+    h += `<div><span class="tag">DOI 精确查找</span>${r.dois.map(d => `<code>${esc(d)}</code>`).join(" ")}</div>`;
+    if (r.missing_dois?.length)
+      h += `<div class="miss">没有找到：${r.missing_dois.map(d => `<code>${esc(d)}</code>`).join(" ")}。请检查 DOI 是否正确，或到下方学校数据库里粘贴查找。</div>`;
+  }
+  if (multi)
+    h += `<div><span class="tag">多关键词</span>${r.terms.map(t => `<code>${esc(t)}</code>`).join(" ＋ ")}　<span style="color:var(--mute)">命中越多越靠前；PubMed、Europe PMC、OpenAlex、DOAJ 按「同时包含」检索</span></div>`;
+  bar.innerHTML = h;
+  bar.hidden = !h;
+}
 
 function renderSchool(links, q) {
   if (!links.length) return;
@@ -310,6 +339,7 @@ function view() {
     (kind === "all" || (x.kind || "article") === kind) &&
     (!$("#oaOnly").checked || isOA(x)) &&
     (!$("#absOnly").checked || x.abstract) &&
+    (!$("#allHit").checked || x.hits === (META.terms || []).length) &&
     (!x.year || (x.year >= y1 && x.year <= y2)));
   if (sort === "year") v.sort((a, b) => (b.x.year || 0) - (a.x.year || 0));
   if (sort === "cited") v.sort((a, b) => (b.x.cited_by ?? -1) - (a.x.cited_by ?? -1));
@@ -338,6 +368,7 @@ function render() {
           ${isOA(x) ? `<span class="oa">开放全文</span>` : ""}
           <span class="ids">${x.doi ? `<a class="mono" href="https://doi.org/${esc(x.doi)}" ${ext}>${esc(x.doi)}</a>` : ""}${x.pmid ? ` · <span class="mono">PMID ${esc(x.pmid)}</span>` : ""}</span>
           <span>${esc(x.sources.join(" · "))}</span>
+          ${x.hits != null ? `<span class="hits ${x.hits === META.terms.length ? "full" : ""}">命中 ${x.hits}/${META.terms.length}</span>` : ""}
           <span class="acts">
             <button class="btn" data-act="cite" data-i="${i}">引用</button>
             <button class="btn primary" data-act="ft" data-i="${i}">获取全文 →</button>
