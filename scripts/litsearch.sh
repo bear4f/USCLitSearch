@@ -208,9 +208,13 @@ case "${1:-help}" in
   update)
     old="$(git rev-parse --short HEAD)"
     git pull --ff-only
+    # 用拉下来的新脚本继续执行（否则 bash 仍在跑内存里的旧版本）
+    exec "$DIR/scripts/litsearch.sh" post-update "$old" ;;
+  post-update)
     up
     docker image prune -f >/dev/null
-    say "已更新：${old} → $(git log -1 --format='%h %s')" ;;
+    say "已更新：${2:-?} → $(git log -1 --format='%h %s')"
+    summary ;;
   start)      dc up -d ;;
   stop)       docker compose --profile https --profile https-cf down ;;
   restart)    dc up -d --force-recreate ;;
