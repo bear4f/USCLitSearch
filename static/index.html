@@ -69,7 +69,9 @@ body.searched .srcs{grid-column:2;margin-top:8px}
 
 /* ---------- 主体：左侧筛选，右侧结果 ---------- */
 .main{max-width:1120px;margin:0 auto;padding:28px 28px 120px;display:grid;grid-template-columns:200px 1fr;gap:48px}
-.rail{position:sticky;top:150px;align-self:start;font-size:13.5px}
+/* 左栏吸顶；比窗口高时自己滚动（顶部高度由脚本按检索栏实际高度设置） */
+.rail{position:sticky;top:calc(var(--hero-h,140px) + 16px);align-self:start;font-size:13.5px;
+  max-height:calc(100vh - var(--hero-h,140px) - 32px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding-right:8px}
 .rail section{padding:0 0 18px;margin:0 0 18px;border-bottom:1px solid var(--rule)}
 .rail section:last-child{border:0}
 .rail .eyebrow{margin-bottom:10px;display:block}
@@ -181,7 +183,7 @@ body.drawer-open .drawer{transform:none;visibility:visible;transition-delay:0s;b
 @media (max-width:860px){
   .hero-in,.main{padding-left:18px;padding-right:18px}
   .main{grid-template-columns:1fr;gap:20px}
-  .rail{position:static;display:flex;flex-direction:column;gap:8px;font-size:13px}
+  .rail{position:static;max-height:none;overflow:visible;padding-right:0;display:flex;flex-direction:column;gap:8px;font-size:13px}
   .rail section{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;align-items:center;gap:2px 14px}
   .rail .eyebrow{margin:0;display:inline;min-width:2.5em}
   .rail label{padding:0}
@@ -611,6 +613,10 @@ function renderSel() {
     <span class="zipst" id="zipst"></span>`;
 }
 renderSel();
+
+// 检索栏高度随数据源换行而变化：同步给左栏的吸顶位置
+new ResizeObserver(([e]) => document.documentElement.style.setProperty("--hero-h", Math.ceil(e.target.getBoundingClientRect().height) + "px"))
+  .observe(document.querySelector(".hero"));
 
 const today = () => new Date().toISOString().slice(0, 10);
 function saveBlob(blob, name) {
