@@ -1,6 +1,9 @@
 # DNS-01 验证：通过 Cloudflare API 写 TXT 记录申请证书，橙色云朵（代理）下最稳
 {
 	email {$ACME_EMAIL}
+	# 80/443 被占用时 litsearch 会自动换成备用端口
+	http_port {$HTTP_PORT:80}
+	https_port {$HTTPS_PORT:443}
 }
 
 {$DOMAIN} {

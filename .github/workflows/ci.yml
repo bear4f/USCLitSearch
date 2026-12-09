@@ -82,3 +82,35 @@ jobs:
       - name: 失败时输出日志
         if: failure()
         run: sudo docker logs usclitsearch || true
+
+  port-conflict:
+    # 80/443 已被别的程序占用时，应自动换到备用端口并改用 DNS 验证
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 先占用 80 和 443
+        run: docker run -d --name squatter -p 80:80 -p 443:443 nginx:alpine
+      - name: 运行 install.sh（带域名）
+        run: |
+          git checkout -B ci
+          sudo NONINTERACTIVE=1 HTTPS_WAIT=2 INSTALL_DIR=/opt/usclitsearch REPO_URL="$GITHUB_WORKSPACE" BRANCH=ci \
+            DOMAIN=lit.example.com ACME_EMAIL=admin@example.com CF_API_TOKEN=ci0123456789abcdefghijABCDEFGHIJ01234567 \
+            bash install.sh | tee install.log
+      - name: 检查自动换端口
+        run: |
+          grep -q "已被占用" install.log
+          sudo grep -E '^(HTTP_PORT|HTTPS_PORT|HTTPS_MODE)=' /opt/usclitsearch/.env
+          sudo grep -q '^HTTP_PORT=8080' /opt/usclitsearch/.env
+          sudo grep -q '^HTTPS_PORT=8443' /opt/usclitsearch/.env
+          sudo grep -q '^HTTPS_MODE=cloudflare' /opt/usclitsearch/.env
+          docker ps --format '{{.Names}} {{.Ports}}' | tee ps.txt
+          grep -E 'usclitsearch-caddy-cf .*8443->8443' ps.txt
+          grep -E 'usclitsearch .*127.0.0.1:8000->8000' ps.txt
+          sudo litsearch info | grep -q 'https://lit.example.com:8443'
+      - name: 手动换端口
+        run: |
+          sudo HTTPS_WAIT=1 litsearch port 2053 2052
+          docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'usclitsearch-caddy-cf .*2053->2053'
+      - name: 失败时输出日志
+        if: failure()
+        run: sudo docker logs usclitsearch-caddy-cf || true

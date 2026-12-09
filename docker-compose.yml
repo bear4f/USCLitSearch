@@ -21,10 +21,14 @@ services:
     container_name: usclitsearch-caddy
     restart: unless-stopped
     depends_on: [litsearch]
-    ports: ["80:80", "443:443"]
+    ports:
+      - "${HTTP_PORT:-80}:${HTTP_PORT:-80}"
+      - "${HTTPS_PORT:-443}:${HTTPS_PORT:-443}"
     environment:
       DOMAIN: ${DOMAIN:-}
       ACME_EMAIL: ${ACME_EMAIL:-}
+      HTTP_PORT: ${HTTP_PORT:-80}
+      HTTPS_PORT: ${HTTPS_PORT:-443}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./data/caddy/data:/data
@@ -42,10 +46,14 @@ services:
     container_name: usclitsearch-caddy-cf
     restart: unless-stopped
     depends_on: [litsearch]
-    ports: ["80:80", "443:443"]
+    ports:
+      - "${HTTP_PORT:-80}:${HTTP_PORT:-80}"
+      - "${HTTPS_PORT:-443}:${HTTPS_PORT:-443}"
     environment:
       DOMAIN: ${DOMAIN:-}
       ACME_EMAIL: ${ACME_EMAIL:-}
+      HTTP_PORT: ${HTTP_PORT:-80}
+      HTTPS_PORT: ${HTTPS_PORT:-443}
       CF_API_TOKEN: ${CF_API_TOKEN:-}
     volumes:
       - ./deploy/Caddyfile.cloudflare:/etc/caddy/Caddyfile:ro

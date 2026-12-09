@@ -20,6 +20,61 @@ setenv() {
   if grep -qE "^${k}=" .env; then sed -i "s|^${k}=.*|${k}=${v}|" .env; else printf '%s=%s\n' "$k" "$2" >> .env; fi; }
 randpw() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-16; }
 port() { local p; p="$(getenv PORT)"; echo "${p:-8000}"; }
+hport() { local p; p="$(getenv HTTP_PORT)"; echo "${p:-80}"; }
+sport() { local p; p="$(getenv HTTPS_PORT)"; echo "${p:-443}"; }
+# 对外访问地址（非 443 端口时带上端口号）
+https_url() { local s; s="$(sport)"; if [ "$s" = 443 ]; then echo "https://$(getenv DOMAIN)"; else echo "https://$(getenv DOMAIN):${s}"; fi; }
+
+# ---------------------------------------------------------------- 端口占用检测
+# Cloudflare 代理只转发这些端口，备选端口都从里面挑
+CF_HTTP_PORTS="80 8080 8880 2052 2082 2086 2095"
+CF_HTTPS_PORTS="443 8443 2053 2083 2087 2096"
+port_holders() { # 列出占用某端口的容器 / 进程
+  docker ps --format '{{.Names}}\t{{.Ports}}' 2>/dev/null | grep -E "[:]$1->" | cut -f1 | sed 's/^/容器 /' || true
+  ss -ltnpH "( sport = :$1 )" 2>/dev/null | grep -o 'users:(("[^"]*"' | cut -d'"' -f2 | grep -v '^docker-proxy$' | sed 's/^/进程 /' || true
+  return 0
+}
+port_busy() { [ -n "$(port_holders "$1")" ] || ss -ltnH "( sport = :$1 )" 2>/dev/null | grep -q .; }
+first_free() { local p; for p in "$@"; do port_busy "$p" || { echo "$p"; return; }; done; }
+show_holders() { local h; h="$(port_holders "$1" | sort -u | paste -sd' ' -)"; echo "  端口 $1 已被占用：${h:-未知程序}"; }
+
+# 本服务自己的端口（默认 8000）被占用时自动换一个
+check_app_port() {
+  docker ps -q -f name='^usclitsearch$' | grep -q . && return 0   # 已在运行，端口就是它自己
+  local p; p="$(port)"; port_busy "$p" || return 0
+  show_holders "$p"
+  local n; n="$(first_free $(seq 8001 8099))"; [ -n "$n" ] || die "8001-8099 都被占用，请用 litsearch config 手动设置 PORT"
+  setenv PORT "$n"; say "本服务端口自动改为 ${n}"
+}
+
+# 80/443 被其他程序占用时自动换到 Cloudflare 支持的备用端口
+check_proxy_ports() {
+  local hp sp nh ns
+  hp="$(hport)"; sp="$(sport)"
+  if ! port_busy "$hp" && ! port_busy "$sp"; then return 0; fi
+  echo
+  warn "反代端口被其他程序占用："
+  port_busy "$hp" && show_holders "$hp"
+  port_busy "$sp" && show_holders "$sp"
+  if port_busy "$hp"; then nh="$(first_free $CF_HTTP_PORTS)"; else nh="$hp"; fi
+  if port_busy "$sp"; then ns="$(first_free $CF_HTTPS_PORTS)"; else ns="$sp"; fi
+  [ -n "$nh" ] && [ -n "$ns" ] || die "Cloudflare 支持的备用端口都被占用了，请先停掉占用 80/443 的程序"
+  setenv HTTP_PORT "$nh"; setenv HTTPS_PORT "$ns"
+  say "自动改用端口：HTTP ${nh}，HTTPS ${ns}"
+  need_dns_challenge
+}
+
+# 80 端口不归本服务时，Let's Encrypt 无法走 HTTP 验证，改用 Cloudflare DNS 验证
+need_dns_challenge() {
+  [ "$(hport)" = 80 ] && return 0
+  if [ -n "$(getenv CF_API_TOKEN)" ]; then setenv HTTPS_MODE cloudflare; return 0; fi
+  echo
+  echo "  80 端口不归本服务，证书改用 Cloudflare DNS 验证（仍是 Let's Encrypt，90 天自动续期），需要一个 API 令牌："
+  echo "  Cloudflare → 右上角头像 → 我的个人资料 → API 令牌 → 创建令牌 →「编辑区域 DNS」→ 区域选 $(getenv DOMAIN | awk -F. '{print $(NF-1)"."$NF}') → 创建"
+  local t; ask t "  粘贴 API 令牌: " ""
+  [ -n "$t" ] || die "没有令牌无法申请证书。也可以停掉占用 80 端口的程序后运行 litsearch port 80 443"
+  setenv CF_API_TOKEN "$t"; setenv HTTPS_MODE cloudflare
+}
 
 # 根据 HTTPS_MODE 选择启用哪个 Caddy
 profiles() {
@@ -69,18 +124,29 @@ domain_wizard() {
   echo "  • A 记录 ${d} → $(public_ip)"
   echo "  • SSL/TLS 加密模式：完全（严格）Full (strict)"
   echo "  • 边缘证书 →「始终使用 HTTPS」保持关闭（续期要用 80 端口；HTTP 跳 HTTPS 由本机自动完成）"
-  echo "  • VPS 防火墙放行 80、443"
+  echo "  • VPS 防火墙放行 80、443（若被占用会自动换端口）"
+}
+
+# 用了非 443 端口时的提示
+port_tips() {
+  [ "$(getenv HTTPS_MODE)" != off ] && [ "$(sport)" != 443 ] || return 0
+  echo
+  say "当前 HTTPS 端口是 $(sport)，访问地址：$(https_url)"
+  echo "  想去掉地址里的端口号：Cloudflare → 规则 → Origin Rules → 创建规则："
+  echo "    主机名 等于 $(getenv DOMAIN) → 目标端口 改写为 $(sport)"
+  echo "  然后打开 SSL/TLS → 边缘证书 →「始终使用 HTTPS」，即可直接用 https://$(getenv DOMAIN) 访问。"
+  echo "  VPS 防火墙需放行 $(hport)、$(sport)。"
 }
 
 wait_https() {
   local d; d="$(getenv DOMAIN)"; [ -n "$d" ] || return 0
   say "等待证书申请（最多约 2 分钟）…"
-  for _ in $(seq 1 40); do
-    if curl -fsS --max-time 5 --resolve "${d}:443:127.0.0.1" "https://${d}/healthz" >/dev/null 2>&1; then
-      say "HTTPS 已就绪：https://${d}"; return 0; fi
+  for _ in $(seq 1 "${HTTPS_WAIT:-40}"); do
+    if curl -fsS --max-time 5 --resolve "${d}:$(sport):127.0.0.1" "$(https_url)/healthz" >/dev/null 2>&1; then
+      say "HTTPS 已就绪：$(https_url)"; return 0; fi
     sleep 3
   done
-  warn "暂未拿到证书。运行 litsearch logs caddy 查看原因（常见：DNS 未生效、80 端口未放行、Cloudflare 设置不对）"
+  warn "暂未拿到证书。运行 litsearch logs caddy 查看原因（常见：DNS 未生效、端口未放行、Cloudflare 设置或令牌不对）"
 }
 
 wait_health() {
@@ -94,6 +160,8 @@ up() {
   ensure_env
   # 切换 HTTPS 模式时先停掉另一个 Caddy，避免占用 80/443
   docker compose --profile https --profile https-cf rm -sf caddy caddy-cf >/dev/null 2>&1 || true
+  check_app_port
+  if [ "$(getenv HTTPS_MODE)" != off ] && [ -n "$(getenv DOMAIN)" ]; then check_proxy_ports; need_dns_challenge; fi
   dc up -d --build --remove-orphans
   wait_health || true
   wait_https
@@ -103,12 +171,13 @@ summary() {
   local d; d="$(getenv DOMAIN)"
   echo
   say "访问信息"
-  if [ -n "$d" ] && [ "$(getenv HTTPS_MODE)" != off ]; then echo "  地址：  https://${d}"; else echo "  地址：  http://$(public_ip):$(port)"; fi
+  if [ -n "$d" ] && [ "$(getenv HTTPS_MODE)" != off ]; then echo "  地址：  $(https_url)"; else echo "  地址：  http://$(public_ip):$(port)"; fi
   echo "  用户名：$(getenv APP_USER)"
   echo "  密码：  $(getenv APP_PASSWORD)"
   echo "  （保存在 ${DIR}/.env；litsearch passwd 可重置）"
   echo
-  echo "  常用命令：litsearch update | status | logs | domain | config | passwd | cert | help"
+  echo "  常用命令：litsearch update | status | logs | domain | port | config | passwd | cert | help"
+  port_tips
 }
 
 # ---------------------------------------------------------------- 命令
@@ -123,6 +192,18 @@ case "${1:-help}" in
     fi
     setenv SETUP_DONE 1 ;;
   up)         up; summary ;;
+  port)       # litsearch port [HTTPS端口] [HTTP端口]；不带参数 = 自动检测并换到空闲端口
+    ensure_env
+    [ -n "$(getenv DOMAIN)" ] || die "还没配置域名，先运行 litsearch domain"
+    docker compose --profile https --profile https-cf rm -sf caddy caddy-cf >/dev/null 2>&1 || true
+    if [ -n "${2:-}" ]; then
+      setenv HTTPS_PORT "$2"; setenv HTTP_PORT "${3:-$(hport)}"
+      for p in "$(sport)" "$(hport)"; do port_busy "$p" && { show_holders "$p"; die "端口 $p 被占用，换一个"; }; done
+      need_dns_challenge
+    else
+      setenv HTTP_PORT 80; setenv HTTPS_PORT 443
+    fi
+    up; summary ;;
   domain)     ensure_env; domain_wizard; up; summary ;;
   update)
     old="$(git rev-parse --short HEAD)"
@@ -139,12 +220,12 @@ case "${1:-help}" in
   status)
     dc ps
     if curl -fsS "http://127.0.0.1:$(port)/healthz" >/dev/null 2>&1; then echo "健康检查：正常"; else echo "健康检查：失败"; fi
-    echo "HTTPS：$(getenv HTTPS_MODE) $(getenv DOMAIN)"
+    echo "HTTPS：$(getenv HTTPS_MODE) $(https_url)（HTTP $(hport) / HTTPS $(sport)）"
     echo "版本：  $(git log -1 --format='%h %ad %s' --date=short)"
     echo "PDF 缓存：$(du -sh data/downloads 2>/dev/null | cut -f1)" ;;
   cert)
     d="$(getenv DOMAIN)"; [ -n "$d" ] || die "未配置域名"
-    echo | openssl s_client -connect 127.0.0.1:443 -servername "$d" 2>/dev/null | openssl x509 -noout -subject -issuer -dates \
+    echo | openssl s_client -connect "127.0.0.1:$(sport)" -servername "$d" 2>/dev/null | openssl x509 -noout -subject -issuer -dates \
       || die "读取证书失败，运行 litsearch logs caddy 查看"
     echo "（Caddy 会在到期前约 30 天自动续期）" ;;
   config)
@@ -179,6 +260,7 @@ case "${1:-help}" in
   info          显示访问地址、用户名和密码
   logs [caddy]  实时日志（加 caddy 看证书 / 反代日志）
   domain        设置或修改域名、HTTPS 证书（交互式向导）
+  port [HTTPS] [HTTP]  更换反代端口；不带参数 = 优先 80/443，被占用时自动换空闲端口
   cert          查看证书有效期
   config        编辑 .env 配置并重启生效
   passwd [新密码]  重置访问密码（不填则随机生成）

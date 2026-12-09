@@ -52,6 +52,12 @@ Cloudflare 上（橙色云朵、灰色云朵都可以）：
 - 边缘证书里的「始终使用 HTTPS」保持关闭：证书续期要走 80 端口，HTTP 跳转 HTTPS 由本机自动完成；
 - VPS 防火墙放行 TCP **80、443**。
 
+**80/443 被别的程序占用时**（例如 VPS 上已有 Nginx、宝塔、其他 Docker 项目），安装和更新会自动显示是谁占用的，并换到 Cloudflare 支持的备用端口（HTTP 8080、HTTPS 8443 等）。这时 Let's Encrypt 没法走 80 端口验证，脚本会提示粘贴一个 Cloudflare API 令牌改用 DNS 验证（仍是 90 天自动续期）：Cloudflare → 我的个人资料 → API 令牌 → 创建令牌 →「编辑区域 DNS」。
+
+用备用端口时访问地址是 `https://域名:8443`。想去掉端口号：Cloudflare → 规则 → Origin Rules → 主机名等于你的域名 → 目标端口改写为 8443，再打开「始终使用 HTTPS」。
+
+手动换端口：`litsearch port 2053 2052`（HTTPS、HTTP）；`litsearch port` 不带参数 = 优先用回 80/443，被占用再自动换。
+
 以后换域名：`litsearch domain`；看证书有效期：`litsearch cert`；申请失败看 `litsearch logs caddy`。
 
 无人值守安装（不弹问题）：
@@ -70,6 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh
 | `litsearch info` | 显示访问地址、用户名、密码 |
 | `litsearch domain` | 设置 / 修改域名和 HTTPS 证书（向导） |
 | `litsearch cert` | 查看证书有效期 |
+| `litsearch port [HTTPS] [HTTP]` | 更换反代端口；不带参数自动选空闲端口 |
 | `litsearch logs [caddy]` | 实时日志（加 `caddy` 看反代和证书） |
 | `litsearch config` | 编辑配置（API Key、端口、域名等），保存后自动生效 |
 | `litsearch passwd [新密码]` | 重置访问密码 |
@@ -88,6 +95,7 @@ curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh
 | `PORT` | 对外端口，默认 8000 |
 | `HTTPS_MODE` | `off` / `http`（默认）/ `cloudflare`（可选：用 `CF_API_TOKEN` 做 DNS 验证） |
 | `DOMAIN` | 绑定的域名 |
+| `HTTP_PORT` / `HTTPS_PORT` | 反代对外端口，默认 80 / 443，被占用时自动更换 |
 | `ACME_EMAIL` | 申请 Let's Encrypt 证书的邮箱 |
 | `CF_API_TOKEN` | Cloudflare API Token（`HTTPS_MODE=cloudflare` 时需要） |
 | `CORE_API_KEY` | [CORE](https://core.ac.uk/services/api) 免费申请；不填则 CORE 不可用 |
