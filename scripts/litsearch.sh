@@ -61,20 +61,15 @@ check_proxy_ports() {
   [ -n "$nh" ] && [ -n "$ns" ] || die "Cloudflare 支持的备用端口都被占用了，请先停掉占用 80/443 的程序"
   setenv HTTP_PORT "$nh"; setenv HTTPS_PORT "$ns"
   say "自动改用端口：HTTP ${nh}，HTTPS ${ns}"
-  need_dns_challenge
 }
 
-# 80 端口不归本服务时，Let's Encrypt 无法走 HTTP 验证，改用 Cloudflare DNS 验证
-need_dns_challenge() {
-  [ "$(hport)" = 80 ] && return 0
-  if [ -n "$(getenv CF_API_TOKEN)" ]; then setenv HTTPS_MODE cloudflare; return 0; fi
-  echo
-  echo "  80 端口不归本服务，证书改用 Cloudflare DNS 验证（仍是 Let's Encrypt，90 天自动续期），需要一个 API 令牌："
-  echo "  Cloudflare → 右上角头像 → 我的个人资料 → API 令牌 → 创建令牌 →「编辑区域 DNS」→ 区域选 $(getenv DOMAIN | awk -F. '{print $(NF-1)"."$NF}') → 创建"
-  local t; ask t "  粘贴 API 令牌: " ""
-  [ -n "$t" ] || die "没有令牌无法申请证书。也可以停掉占用 80 端口的程序后运行 litsearch port 80 443"
-  setenv CF_API_TOKEN "$t"; setenv HTTPS_MODE cloudflare
+# 选择 Caddy 配置：80 端口归本服务 → 标准 Let's Encrypt；高位端口 → 优先 Let's Encrypt，拿不到用自签证书
+#（访客看到的是 Cloudflare 的证书；已手动配置 HTTPS_MODE=cloudflare + CF_API_TOKEN 的保持 DNS 验证）
+select_caddyfile() {
+  if [ "$(getenv HTTPS_MODE)" = http ] && [ "$(hport)" != 80 ]; then setenv CADDYFILE Caddyfile.highport
+  else setenv CADDYFILE Caddyfile; fi
 }
+highport() { [ "$(getenv CADDYFILE)" = Caddyfile.highport ]; }
 
 # 根据 HTTPS_MODE 选择启用哪个 Caddy
 profiles() {
@@ -124,17 +119,21 @@ domain_wizard() {
   echo "  • A 记录 ${d} → $(public_ip)"
   echo "  • SSL/TLS 加密模式：完全（严格）Full (strict)"
   echo "  • 边缘证书 →「始终使用 HTTPS」保持关闭（续期要用 80 端口；HTTP 跳 HTTPS 由本机自动完成）"
-  echo "  • VPS 防火墙放行 80、443（若被占用会自动换端口）"
+  echo "  • VPS 防火墙放行 80、443（若被占用会自动换成高位端口，见最后的提示）"
 }
 
-# 用了非 443 端口时的提示
+# 用了高位端口时的提示
 port_tips() {
   [ "$(getenv HTTPS_MODE)" != off ] && [ "$(sport)" != 443 ] || return 0
   echo
-  say "当前 HTTPS 端口是 $(sport)，访问地址：$(https_url)"
-  echo "  想去掉地址里的端口号：Cloudflare → 规则 → Origin Rules → 创建规则："
-  echo "    主机名 等于 $(getenv DOMAIN) → 目标端口 改写为 $(sport)"
-  echo "  然后打开 SSL/TLS → 边缘证书 →「始终使用 HTTPS」，即可直接用 https://$(getenv DOMAIN) 访问。"
+  say "80/443 被占用，已改用高位端口 HTTP $(hport) / HTTPS $(sport)。Cloudflare 上这样设置（不需要 API 令牌）："
+  echo "  • DNS 记录保持橙色云朵「已代理」"
+  if highport; then
+  echo "  • SSL/TLS 加密模式改为「完全 Full」（不要选「严格」：本机用的是自签证书，访客看到的是 Cloudflare 自动续期的证书）"
+  fi
+  echo "  • 规则 → Origin Rules → 创建规则：主机名 等于 $(getenv DOMAIN) → 目标端口 改写为 $(sport)"
+  echo "  • SSL/TLS → 边缘证书 → 打开「始终使用 HTTPS」"
+  echo "  设好后直接访问 https://$(getenv DOMAIN)（不加 Origin Rule 时访问 $(https_url)）"
   echo "  VPS 防火墙需放行 $(hport)、$(sport)。"
 }
 
@@ -142,11 +141,11 @@ wait_https() {
   local d; d="$(getenv DOMAIN)"; [ -n "$d" ] || return 0
   say "等待证书申请（最多约 2 分钟）…"
   for _ in $(seq 1 "${HTTPS_WAIT:-40}"); do
-    if curl -fsS --max-time 5 --resolve "${d}:$(sport):127.0.0.1" "$(https_url)/healthz" >/dev/null 2>&1; then
+    if curl -kfsS --max-time 5 --resolve "${d}:$(sport):127.0.0.1" "$(https_url)/healthz" >/dev/null 2>&1; then
       say "HTTPS 已就绪：$(https_url)"; return 0; fi
     sleep 3
   done
-  warn "暂未拿到证书。运行 litsearch logs caddy 查看原因（常见：DNS 未生效、端口未放行、Cloudflare 设置或令牌不对）"
+  warn "HTTPS 暂未就绪。运行 litsearch logs caddy 查看原因（常见：DNS 未生效、端口未放行、Cloudflare 设置不对）"
 }
 
 wait_health() {
@@ -161,7 +160,8 @@ up() {
   # 切换 HTTPS 模式时先停掉另一个 Caddy，避免占用 80/443
   docker compose --profile https --profile https-cf rm -sf caddy caddy-cf >/dev/null 2>&1 || true
   check_app_port
-  if [ "$(getenv HTTPS_MODE)" != off ] && [ -n "$(getenv DOMAIN)" ]; then check_proxy_ports; need_dns_challenge; fi
+  if [ "$(getenv HTTPS_MODE)" != off ] && [ -n "$(getenv DOMAIN)" ]; then check_proxy_ports; fi
+  select_caddyfile
   dc up -d --build --remove-orphans
   wait_health || true
   wait_https
@@ -199,7 +199,6 @@ case "${1:-help}" in
     if [ -n "${2:-}" ]; then
       setenv HTTPS_PORT "$2"; setenv HTTP_PORT "${3:-$(hport)}"
       for p in "$(sport)" "$(hport)"; do port_busy "$p" && { show_holders "$p"; die "端口 $p 被占用，换一个"; }; done
-      need_dns_challenge
     else
       setenv HTTP_PORT 80; setenv HTTPS_PORT 443
     fi

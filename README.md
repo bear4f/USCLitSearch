@@ -52,9 +52,14 @@ Cloudflare 上（橙色云朵、灰色云朵都可以）：
 - 边缘证书里的「始终使用 HTTPS」保持关闭：证书续期要走 80 端口，HTTP 跳转 HTTPS 由本机自动完成；
 - VPS 防火墙放行 TCP **80、443**。
 
-**80/443 被别的程序占用时**（例如 VPS 上已有 Nginx、宝塔、其他 Docker 项目），安装和更新会自动显示是谁占用的，并换到 Cloudflare 支持的备用端口（HTTP 8080、HTTPS 8443 等）。这时 Let's Encrypt 没法走 80 端口验证，脚本会提示粘贴一个 Cloudflare API 令牌改用 DNS 验证（仍是 90 天自动续期）：Cloudflare → 我的个人资料 → API 令牌 → 创建令牌 →「编辑区域 DNS」。
+**80/443 被别的程序占用时**（例如 VPS 上已有 Nginx、宝塔、其他 Docker 项目），安装和更新会显示是谁占用的，并自动换到 Cloudflare 支持的高位端口（HTTP 8080、HTTPS 8443 等），**不需要 API 令牌**。这时访客看到的是 Cloudflare 的证书（自动续期），本机先尝试 Let's Encrypt，拿不到就用自签证书。Cloudflare 上这样设：
 
-用备用端口时访问地址是 `https://域名:8443`。想去掉端口号：Cloudflare → 规则 → Origin Rules → 主机名等于你的域名 → 目标端口改写为 8443，再打开「始终使用 HTTPS」。
+- DNS 保持橙色云朵；
+- SSL/TLS 加密模式改为 **完全 Full**（不选「严格」）；
+- 规则 → Origin Rules → 主机名等于你的域名 → 目标端口改写为 8443；
+- 打开「始终使用 HTTPS」。
+
+之后直接访问 `https://你的域名`。不加 Origin Rule 时访问 `https://你的域名:8443`。
 
 手动换端口：`litsearch port 2053 2052`（HTTPS、HTTP）；`litsearch port` 不带参数 = 优先用回 80/443，被占用再自动换。
 

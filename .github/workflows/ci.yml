@@ -52,6 +52,10 @@ jobs:
         run: |
           docker run --rm -e DOMAIN=lit.example.com -e ACME_EMAIL=admin@example.com \
             -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+      - name: 高位端口模式 Caddyfile
+        run: |
+          docker run --rm -e DOMAIN=lit.example.com -e ACME_EMAIL=admin@example.com -e HTTP_PORT=8080 -e HTTPS_PORT=8443 \
+            -v "$PWD/deploy/Caddyfile.highport:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
       - name: 构建带 Cloudflare 插件的 Caddy 并检查配置
         run: |
           docker build -t caddy-cf:ci deploy -f deploy/Dockerfile.caddy
@@ -84,7 +88,7 @@ jobs:
         run: sudo docker logs usclitsearch || true
 
   port-conflict:
-    # 80/443 已被别的程序占用时，应自动换到备用端口并改用 DNS 验证
+    # 80/443 已被别的程序占用时，应自动换到高位端口，不需要 API 令牌也能提供 HTTPS
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -93,28 +97,31 @@ jobs:
       - name: 运行 install.sh（带域名）
         run: |
           git checkout -B ci
-          sudo NONINTERACTIVE=1 HTTPS_WAIT=2 INSTALL_DIR=/opt/usclitsearch REPO_URL="$GITHUB_WORKSPACE" BRANCH=ci \
-            DOMAIN=lit.example.com ACME_EMAIL=admin@example.com CF_API_TOKEN=ci0123456789abcdefghijABCDEFGHIJ01234567 \
-            bash install.sh | tee install.log
+          sudo NONINTERACTIVE=1 INSTALL_DIR=/opt/usclitsearch REPO_URL="$GITHUB_WORKSPACE" BRANCH=ci \
+            DOMAIN=lit.example.com ACME_EMAIL=admin@example.com bash install.sh | tee install.log
       - name: 检查自动换端口
         run: |
           grep -q "已被占用" install.log
-          sudo grep -E '^(HTTP_PORT|HTTPS_PORT|HTTPS_MODE)=' /opt/usclitsearch/.env
+          sudo grep -E '^(HTTP_PORT|HTTPS_PORT|HTTPS_MODE|CADDYFILE)=' /opt/usclitsearch/.env
           sudo grep -q '^HTTP_PORT=8080' /opt/usclitsearch/.env
           sudo grep -q '^HTTPS_PORT=8443' /opt/usclitsearch/.env
-          sudo grep -q '^HTTPS_MODE=cloudflare' /opt/usclitsearch/.env
+          sudo grep -q '^HTTPS_MODE=http$' /opt/usclitsearch/.env
+          sudo grep -q '^CADDYFILE=Caddyfile.highport' /opt/usclitsearch/.env
+          grep -q "HTTPS 已就绪" install.log
+          echo "高位端口上能通过 HTTPS 访问（自签证书兜底）："
+          curl -kfsS --resolve lit.example.com:8443:127.0.0.1 https://lit.example.com:8443/healthz
           docker ps --format '{{.Names}} {{.Ports}}' | tee ps.txt
-          docker port usclitsearch-caddy-cf | grep -q '^8443/tcp'
+          docker port usclitsearch-caddy | grep -q '^8443/tcp'
           grep -E 'usclitsearch .*127.0.0.1:8000->8000' ps.txt
           sudo litsearch info | grep -q 'https://lit.example.com:8443'
       - name: 手动换端口
         run: |
-          sudo HTTPS_WAIT=1 litsearch port 2053 2052
-          docker port usclitsearch-caddy-cf | tee ports.txt
+          sudo litsearch port 2053 2052
+          docker port usclitsearch-caddy | tee ports.txt
           grep -q '^2053/tcp' ports.txt && grep -q '^2052/tcp' ports.txt
           echo "占用检测应能认出 squatter："
           sudo bash -c 'cd /opt/usclitsearch && source <(sed -n "/^port_holders()/,/^}/p" scripts/litsearch.sh) && port_holders 443' | tee holders.txt
           grep -q squatter holders.txt
       - name: 失败时输出日志
         if: failure()
-        run: sudo docker logs usclitsearch-caddy-cf || true
+        run: sudo docker logs usclitsearch-caddy || true

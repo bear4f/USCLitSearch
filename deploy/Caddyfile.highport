@@ -1,0 +1,20 @@
+# 80/443 被占用、改用高位端口时使用（不需要 Cloudflare API 令牌）
+# 访客看到的是 Cloudflare 边缘证书（自动续期）；本机先尝试 Let's Encrypt，
+# 拿不到时用 Caddy 自签证书，Cloudflare SSL/TLS 模式设为「完全 Full」即可。
+{
+	email {$ACME_EMAIL}
+	http_port {$HTTP_PORT:8080}
+	https_port {$HTTPS_PORT:8443}
+	skip_install_trust
+}
+
+{$DOMAIN} {
+	tls {
+		issuer acme {
+			email {$ACME_EMAIL}
+		}
+		issuer internal
+	}
+	encode gzip
+	reverse_proxy litsearch:8000
+}
