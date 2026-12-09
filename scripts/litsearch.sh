@@ -30,7 +30,7 @@ https_url() { local s; s="$(sport)"; if [ "$s" = 443 ]; then echo "https://$(get
 CF_HTTP_PORTS="80 8080 8880 2052 2082 2086 2095"
 CF_HTTPS_PORTS="443 8443 2053 2083 2087 2096"
 port_holders() { # 列出占用某端口的容器 / 进程
-  docker ps --format '{{.Names}}\t{{.Ports}}' 2>/dev/null | grep -E "[:]$1->" | cut -f1 | sed 's/^/容器 /' || true
+  docker ps --filter "publish=$1" --format '{{.Names}}' 2>/dev/null | sed 's/^/容器 /' || true
   ss -ltnpH "( sport = :$1 )" 2>/dev/null | grep -o 'users:(("[^"]*"' | cut -d'"' -f2 | grep -v '^docker-proxy$' | sed 's/^/进程 /' || true
   return 0
 }

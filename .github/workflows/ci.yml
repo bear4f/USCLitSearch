@@ -104,17 +104,17 @@ jobs:
           sudo grep -q '^HTTPS_PORT=8443' /opt/usclitsearch/.env
           sudo grep -q '^HTTPS_MODE=cloudflare' /opt/usclitsearch/.env
           docker ps --format '{{.Names}} {{.Ports}}' | tee ps.txt
-          grep -E 'usclitsearch-caddy-cf .*8443->8443' ps.txt
+          docker port usclitsearch-caddy-cf | grep -q '^8443/tcp'
           grep -E 'usclitsearch .*127.0.0.1:8000->8000' ps.txt
           sudo litsearch info | grep -q 'https://lit.example.com:8443'
       - name: 手动换端口
         run: |
-          set +e
-          sudo HTTPS_WAIT=1 litsearch port 2053 2052; echo "litsearch exit=$?"
-          sleep 3
-          docker ps -a --format '{{.Names}} | {{.Status}} | {{.Ports}}' | tee ps2.txt
-          sudo grep -E '^(HTTP_PORT|HTTPS_PORT)=' /opt/usclitsearch/.env
-          grep -E 'usclitsearch-caddy-cf .*2053->2053' ps2.txt
+          sudo HTTPS_WAIT=1 litsearch port 2053 2052
+          docker port usclitsearch-caddy-cf | tee ports.txt
+          grep -q '^2053/tcp' ports.txt && grep -q '^2052/tcp' ports.txt
+          echo "占用检测应能认出 squatter："
+          sudo bash -c 'cd /opt/usclitsearch && source <(sed -n "/^port_holders()/,/^}/p" scripts/litsearch.sh) && port_holders 443' | tee holders.txt
+          grep -q squatter holders.txt
       - name: 失败时输出日志
         if: failure()
         run: sudo docker logs usclitsearch-caddy-cf || true
