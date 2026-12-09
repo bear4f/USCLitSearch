@@ -56,7 +56,7 @@ jobs:
         run: |
           docker build -t caddy-cf:ci deploy -f deploy/Dockerfile.caddy
           docker run --rm caddy-cf:ci caddy list-modules | grep dns.providers.cloudflare
-          docker run --rm -e DOMAIN=lit.example.com -e ACME_EMAIL=admin@example.com -e CF_API_TOKEN=dummy \
+          docker run --rm -e DOMAIN=lit.example.com -e ACME_EMAIL=admin@example.com -e CF_API_TOKEN=ci0123456789abcdefghijABCDEFGHIJ01234567 \
             -v "$PWD/deploy/Caddyfile.cloudflare:/etc/caddy/Caddyfile:ro" caddy-cf:ci caddy validate --config /etc/caddy/Caddyfile
 
   install-script:
