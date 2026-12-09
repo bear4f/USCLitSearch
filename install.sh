@@ -48,6 +48,7 @@ chmod +x scripts/litsearch.sh
 ln -sf "$DIR/scripts/litsearch.sh" /usr/local/bin/litsearch
 
 # ---------- 3. 配置向导（首次）+ 启动 ----------
-if [ "$FIRST" = 1 ] || [ ! -f .env ]; then scripts/litsearch.sh setup; fi
+# 首次安装，或上次向导没走完（.env 里没有 SETUP_DONE=1）时运行向导
+if [ "$FIRST" = 1 ] || ! grep -q "^SETUP_DONE=1" .env 2>/dev/null; then scripts/litsearch.sh setup; fi
 say "构建并启动（首次需要几分钟）"
 scripts/litsearch.sh up

@@ -43,26 +43,22 @@ cd /opt/usclitsearch && DOCKER_MIRROR=Aliyun bash install.sh
 
 ### 域名反代与 HTTPS 证书
 
-安装向导会问三件事：**域名**、**申请证书的邮箱**、**Cloudflare 上是灰色云朵还是橙色云朵**。之后由 Caddy 自动向 Let's Encrypt 申请证书，证书 90 天有效，**到期前约 30 天自动续期**，不需要任何操作。
+安装向导只问两项：**域名** 和 **申请证书的邮箱**。之后 Caddy 自动向 Let's Encrypt 申请证书，有效期 90 天，**到期前约 30 天自动续期**。
 
-| Cloudflare 设置 | 选项 | 说明 |
-|---|---|---|
-| 灰色云朵「仅 DNS」 | 1 · HTTP 验证 | 最简单，只要 80 端口能访问 |
-| 橙色云朵「已代理」 | 2 · DNS 验证（推荐） | 需要一个 Cloudflare API Token：我的个人资料 → API 令牌 → 创建令牌 →「编辑区域 DNS」模板 |
-
-Cloudflare 上还需要：
+Cloudflare 上（橙色云朵、灰色云朵都可以）：
 
 - A 记录指向 VPS 的 IP；
-- SSL/TLS 加密模式选 **完全（严格）Full (strict)**。不要选「灵活 Flexible」，否则会无限重定向；
-- VPS 防火墙 / 安全组放行 TCP **80、443**。
+- SSL/TLS 加密模式选 **完全（严格）Full (strict)**，不要选「灵活」；
+- 边缘证书里的「始终使用 HTTPS」保持关闭：证书续期要走 80 端口，HTTP 跳转 HTTPS 由本机自动完成；
+- VPS 防火墙放行 TCP **80、443**。
 
-以后要换域名或改证书方式：`litsearch domain`。查看证书有效期：`litsearch cert`。证书申请失败时看 `litsearch logs caddy`。
+以后换域名：`litsearch domain`；看证书有效期：`litsearch cert`；申请失败看 `litsearch logs caddy`。
 
 无人值守安装（不弹问题）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh | sudo NONINTERACTIVE=1 \
-  DOMAIN=lit.example.com ACME_EMAIL=you@example.com HTTPS_MODE=cloudflare CF_API_TOKEN=你的令牌 bash
+  DOMAIN=lit.example.com ACME_EMAIL=you@example.com bash
 ```
 
 ## 日常维护
@@ -90,7 +86,7 @@ curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh
 |---|---|
 | `APP_USER` / `APP_PASSWORD` | 访问账号密码（HTTP Basic）。**公网部署务必设置**，留空则任何人可用 |
 | `PORT` | 对外端口，默认 8000 |
-| `HTTPS_MODE` | `off` / `http`（HTTP-01）/ `cloudflare`（DNS-01） |
+| `HTTPS_MODE` | `off` / `http`（默认）/ `cloudflare`（可选：用 `CF_API_TOKEN` 做 DNS 验证） |
 | `DOMAIN` | 绑定的域名 |
 | `ACME_EMAIL` | 申请 Let's Encrypt 证书的邮箱 |
 | `CF_API_TOKEN` | Cloudflare API Token（`HTTPS_MODE=cloudflare` 时需要） |

@@ -57,33 +57,19 @@ domain_wizard() {
     say "不使用域名，将通过 http://IP:$(port) 访问"; return
   fi
   d="${d#http://}"; d="${d#https://}"; d="${d%%/*}"
-  ask e "申请证书的邮箱（Let's Encrypt 到期提醒，回车 = $(getenv ACME_EMAIL)）: " "$(getenv ACME_EMAIL)"
+  local ce; ce="$(getenv ACME_EMAIL)"
+  ask e "申请证书的邮箱${ce:+（回车 = ${ce}）}: " "$ce"
   [ -n "$e" ] || die "需要一个邮箱来申请证书"
-  echo
-  echo "  这个域名在 Cloudflare 的 DNS 记录是哪种？"
-  echo "    1) 灰色云朵「仅 DNS」——直接用 HTTP 验证申请证书"
-  echo "    2) 橙色云朵「已代理」——用 Cloudflare API Token 做 DNS 验证（推荐，最稳）"
-  local def=1; [ "$(getenv HTTPS_MODE)" = cloudflare ] && def=2
-  ask m "  选择 [1/2，默认 ${def}]: " "$def"
-  if [ "$m" = 2 ]; then
-    echo
-    echo "  在 Cloudflare 控制台 → 我的个人资料 → API 令牌 → 创建令牌 →「编辑区域 DNS」模板，"
-    echo "  区域资源选这个域名所在的区域，创建后复制令牌。"
-    ask t "  CF_API_TOKEN（回车 = 沿用已有）: " "$(getenv CF_API_TOKEN)"
-    [ -n "$t" ] || die "DNS 验证需要 Cloudflare API Token"
-    setenv CF_API_TOKEN "$t"; setenv HTTPS_MODE cloudflare
-  else
-    setenv HTTPS_MODE http
-  fi
+  # 默认 HTTP 验证；已手动配置成 Cloudflare DNS 验证（HTTPS_MODE=cloudflare + CF_API_TOKEN）的保持不变
+  if [ "$(getenv HTTPS_MODE)" != cloudflare ] || [ -z "$(getenv CF_API_TOKEN)" ]; then setenv HTTPS_MODE http; fi
   setenv DOMAIN "$d"; setenv ACME_EMAIL "$e"; setenv BIND_ADDR 127.0.0.1
 
   echo
-  say "请确认 Cloudflare 上的设置："
-  echo "  • DNS 记录：A 记录 ${d} → $(public_ip)"
-  echo "  • SSL/TLS → 概述 → 加密模式选「完全（严格）Full (strict)」，不要用「灵活 Flexible」（会无限重定向）"
-  [ "$(getenv HTTPS_MODE)" = http ] && echo "  • 若开了橙色云朵，请关闭 SSL/TLS → 边缘证书 →「始终使用 HTTPS」，否则 HTTP 验证会失败（或改用选项 2）"
-  echo "  • 服务器防火墙 / 安全组放行 TCP 80 和 443"
-  echo "  证书有效期 90 天，Caddy 会在到期前约 30 天自动续期，无需任何操作。"
+  say "证书由 Let's Encrypt 签发，有效期 90 天，到期前约 30 天自动续期。请确认 Cloudflare 上："
+  echo "  • A 记录 ${d} → $(public_ip)"
+  echo "  • SSL/TLS 加密模式：完全（严格）Full (strict)"
+  echo "  • 边缘证书 →「始终使用 HTTPS」保持关闭（续期要用 80 端口；HTTP 跳 HTTPS 由本机自动完成）"
+  echo "  • VPS 防火墙放行 80、443"
 }
 
 wait_https() {
@@ -129,16 +115,13 @@ summary() {
 case "${1:-help}" in
   setup)      # 首次安装向导（install.sh 调用）
     ensure_env
-    say "可选配置，直接回车跳过，之后可用 litsearch config 修改"
-    ask x "CORE_API_KEY（https://core.ac.uk/services/api 免费申请）: " "$(getenv CORE_API_KEY)"; setenv CORE_API_KEY "$x"
-    ask x "S2_API_KEY（Semantic Scholar，可空）: " "$(getenv S2_API_KEY)"; setenv S2_API_KEY "$x"
-    ask x "CONTACT_EMAIL（你的邮箱，启用 Unpaywall，可空）: " "$(getenv CONTACT_EMAIL)"; setenv CONTACT_EMAIL "$x"
     if [ -n "${DOMAIN:-}" ]; then   # 非交互：用环境变量直接配置
       setenv DOMAIN "$DOMAIN"; setenv ACME_EMAIL "${ACME_EMAIL:-}"; setenv HTTPS_MODE "${HTTPS_MODE:-http}"
       setenv CF_API_TOKEN "${CF_API_TOKEN:-}"; setenv BIND_ADDR 127.0.0.1
     else
       domain_wizard
-    fi ;;
+    fi
+    setenv SETUP_DONE 1 ;;
   up)         up; summary ;;
   domain)     ensure_env; domain_wizard; up; summary ;;
   update)
