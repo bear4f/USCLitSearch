@@ -1,0 +1,615 @@
+"""
+LitSearch — 小范围文献聚合检索 + 合法全文获取
+
+检索层：OpenAlex / Crossref / PubMed / Europe PMC / arXiv / Semantic Scholar /
+        DOAJ / CORE / ClinicalTrials.gov（均为公开 API）
+全文层：
+  1. 开放获取（OA）PDF：服务器直接下载、校验、缓存
+  2. 付费文献：生成「经学校资源网关访问」链接，由每位使用者在自己浏览器里用自己的账号打开
+     —— 服务器不保存、不代用任何人的网关账号密码。
+
+运行：.venv/bin/uvicorn app:app --port 8000
+可选环境变量：
+  CONTACT_EMAIL     你自己的邮箱，启用 Unpaywall 并进入 OpenAlex/Crossref 的 polite pool
+  OPENALEX_API_KEY  OpenAlex API key（可选）
+  S2_API_KEY        Semantic Scholar API key（可选，无 key 时经常被限流）
+  CORE_API_KEY      CORE API key（https://core.ac.uk/services/api 免费申请；不设则不启用 CORE）
+  GATEWAY_BASE      学校网关前缀，默认 https://yglib.usc.edu.cn
+  APP_PASSWORD      访问密码（公网部署务必设置）；APP_USER 为用户名，默认 usc
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import os
+import re
+import secrets
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+import httpx
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, Response
+
+CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "").strip()
+OPENALEX_API_KEY = os.getenv("OPENALEX_API_KEY", "").strip()
+S2_API_KEY = os.getenv("S2_API_KEY", "").strip()
+CORE_API_KEY = os.getenv("CORE_API_KEY", "").strip()
+GATEWAY_BASE = os.getenv("GATEWAY_BASE", "https://yglib.usc.edu.cn").rstrip("/")
+
+ROOT = Path(__file__).parent
+DL_DIR = ROOT / "downloads"
+DL_DIR.mkdir(exist_ok=True)
+
+UA = "LitSearch/0.1 (personal academic search tool)" + (f"; mailto:{CONTACT_EMAIL}" if CONTACT_EMAIL else "")
+TIMEOUT = httpx.Timeout(20.0, connect=10.0)
+SOURCE_TIMEOUT = float(os.getenv("SOURCE_TIMEOUT", "12"))  # 单个来源最长等待秒数，超时则跳过
+
+app = FastAPI(title="LitSearch")
+
+# ---------------------------------------------------------------- 访问控制
+# 部署到公网 VPS 时设置 APP_PASSWORD，浏览器会弹出登录框（用户名 APP_USER，默认 usc）。
+APP_USER = os.getenv("APP_USER", "usc").strip() or "usc"
+APP_PASSWORD = os.getenv("APP_PASSWORD", "").strip()
+
+
+@app.middleware("http")
+async def basic_auth(request: Request, call_next):
+    if not APP_PASSWORD or request.url.path == "/healthz":
+        return await call_next(request)
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("basic "):
+        try:
+            user, _, pwd = base64.b64decode(auth[6:]).decode("utf-8").partition(":")
+            if secrets.compare_digest(user, APP_USER) and secrets.compare_digest(pwd, APP_PASSWORD):
+                return await call_next(request)
+        except Exception:
+            pass
+    return Response("需要登录", status_code=401, headers={"WWW-Authenticate": 'Basic realm="LitSearch", charset="UTF-8"'})
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- helpers
+def norm_doi(doi: str | None) -> str | None:
+    if not doi:
+        return None
+    doi = doi.strip().lower()
+    doi = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:)", "", doi)
+    return doi or None
+
+
+def norm_title(t: str | None) -> str:
+    return re.sub(r"[^0-9a-z一-鿿]", "", (t or "").lower())[:120]
+
+
+def strip_tags(s: str | None) -> str:
+    return re.sub(r"<[^>]+>", "", s or "").strip()
+
+
+def gateway_url(url: str) -> str:
+    """把普通出版商 URL 改写为学校资源网关 URL：
+    https://www.example.com/a/b -> {GATEWAY_BASE}/https/443/www.example.com/a/b
+    格式依据网关帮助页（yglib.usc.edu.cn/http/80/ 与 /https/443/）。
+    若实际格式不同（例如主机名被加密），只需改这一个函数。"""
+    # 网关官方入口：/go?url=<原始地址>。未登录时会先跳统一登录，登录后由网关
+    # 自行选择访问方式（如 YITLINK4）并转到代理地址；直接拼 /https/443/host 会 500。
+    p = urlsplit(url)
+    if not p.scheme or not p.netloc:
+        return url
+    # 与网关前端自身写法一致：原样拼接，不再二次编码（如 /go?url=https://ss.zhizhen.com/s?sw=...）
+    return f"{GATEWAY_BASE}/go?url={url}"
+
+
+def rec(**kw) -> dict:
+    base = dict(title="", authors=[], year=None, venue="", doi=None, pmid=None, pmcid=None,
+                arxiv=None, abstract="", cited_by=None, oa_pdfs=[], landing=None, sources=[],
+                kind="article", trial=None)
+    base.update(kw)
+    return base
+
+
+# ---------------------------------------------------------------- sources
+async def src_openalex(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+    params = {"search": q, "per-page": n}
+    if CONTACT_EMAIL:
+        params["mailto"] = CONTACT_EMAIL
+    if OPENALEX_API_KEY:
+        params["api_key"] = OPENALEX_API_KEY
+    r = await c.get("https://api.openalex.org/works", params=params)
+    r.raise_for_status()
+    out = []
+    for w in r.json().get("results", []):
+        inv = w.get("abstract_inverted_index") or {}
+        abstract = ""
+        if inv:
+            pos = sorted((i, word) for word, idx in inv.items() for i in idx)
+            abstract = " ".join(word for _, word in pos)
+        pdfs = []
+        for loc in w.get("locations") or []:
+            if loc.get("is_oa") and loc.get("pdf_url"):
+                pdfs.append(loc["pdf_url"])
+        loc = w.get("primary_location") or {}
+        ids = w.get("ids") or {}
+        pmid = (ids.get("pmid") or "").rsplit("/", 1)[-1] or None
+        pmcid = (ids.get("pmcid") or "").rsplit("/", 1)[-1] or None
+        out.append(rec(
+            title=w.get("title") or "",
+            authors=[a["author"]["display_name"] for a in (w.get("authorships") or [])[:8]],
+            year=w.get("publication_year"),
+            venue=((loc.get("source") or {}).get("display_name") or ""),
+            doi=norm_doi(w.get("doi")), pmid=pmid, pmcid=pmcid,
+            abstract=abstract, cited_by=w.get("cited_by_count"),
+            oa_pdfs=pdfs, landing=loc.get("landing_page_url"), sources=["OpenAlex"],
+        ))
+    return out
+
+
+async def src_crossref(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+    params = {"query": q, "rows": n,
+              "select": "DOI,title,author,issued,container-title,abstract,is-referenced-by-count,URL"}
+    if CONTACT_EMAIL:
+        params["mailto"] = CONTACT_EMAIL
+    r = await c.get("https://api.crossref.org/works", params=params)
+    r.raise_for_status()
+    out = []
+    for it in r.json()["message"]["items"]:
+        parts = (it.get("issued") or {}).get("date-parts") or [[None]]
+        out.append(rec(
+            title=(it.get("title") or [""])[0],
+            authors=[f"{a.get('given', '')} {a.get('family', '')}".strip() for a in (it.get("author") or [])[:8]],
+            year=parts[0][0], venue=(it.get("container-title") or [""])[0],
+            doi=norm_doi(it.get("DOI")), abstract=strip_tags(it.get("abstract")),
+            cited_by=it.get("is-referenced-by-count"), landing=it.get("URL"), sources=["Crossref"],
+        ))
+    return out
+
+
+async def src_pubmed(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+    eu = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+    r = await c.get(f"{eu}/esearch.fcgi", params={"db": "pubmed", "term": q, "retmax": n, "retmode": "json"})
+    r.raise_for_status()
+    ids = r.json()["esearchresult"]["idlist"]
+    if not ids:
+        return []
+    r = await c.get(f"{eu}/esummary.fcgi", params={"db": "pubmed", "id": ",".join(ids), "retmode": "json"})
+    r.raise_for_status()
+    res = r.json()["result"]
+    out = []
+    for pid in res.get("uids", []):
+        d = res[pid]
+        aid = {x["idtype"]: x["value"] for x in d.get("articleids", [])}
+        year = (d.get("pubdate") or "")[:4]
+        out.append(rec(
+            title=d.get("title", ""), authors=[a["name"] for a in d.get("authors", [])[:8]],
+            year=int(year) if year.isdigit() else None, venue=d.get("fulljournalname") or d.get("source", ""),
+            doi=norm_doi(aid.get("doi")), pmid=pid, pmcid=aid.get("pmc"),
+            landing=f"https://pubmed.ncbi.nlm.nih.gov/{pid}/", sources=["PubMed"],
+        ))
+    return out
+
+
+async def src_europepmc(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+    r = await c.get("https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+                    params={"query": q, "format": "json", "pageSize": n, "resultType": "core"})
+    r.raise_for_status()
+    out = []
+    for d in r.json().get("resultList", {}).get("result", []):
+        pdfs = [u["url"] for u in (d.get("fullTextUrlList") or {}).get("fullTextUrl", [])
+                if u.get("documentStyle") == "pdf" and u.get("availabilityCode") in ("OA", "F")]
+        pmcid = d.get("pmcid")
+        if pmcid and d.get("isOpenAccess") == "Y":
+            pdfs.append(f"https://europepmc.org/articles/{pmcid}?pdf=render")
+        y = d.get("pubYear")
+        out.append(rec(
+            title=d.get("title", ""), authors=[s.strip() for s in (d.get("authorString") or "").split(",")[:8] if s.strip()],
+            year=int(y) if y and y.isdigit() else None,
+            venue=((d.get("journalInfo") or {}).get("journal") or {}).get("title", ""),
+            doi=norm_doi(d.get("doi")), pmid=d.get("pmid"), pmcid=pmcid,
+            abstract=strip_tags(d.get("abstractText")), cited_by=d.get("citedByCount"),
+            oa_pdfs=pdfs, sources=["EuropePMC"],
+        ))
+    return out
+
+
+async def src_arxiv(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+    r = await c.get("https://export.arxiv.org/api/query",
+                    params={"search_query": f"all:{q}", "max_results": n})
+    r.raise_for_status()
+    ns = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
+    out = []
+    for e in ET.fromstring(r.text).findall("a:entry", ns):
+        aid = (e.findtext("a:id", "", ns) or "").rsplit("/abs/", 1)[-1]
+        doi = e.findtext("arxiv:doi", None, ns)
+        pub = e.findtext("a:published", "", ns)
+        out.append(rec(
+            title=" ".join((e.findtext("a:title", "", ns) or "").split()),
+            authors=[a.findtext("a:name", "", ns) for a in e.findall("a:author", ns)][:8],
+            year=int(pub[:4]) if pub[:4].isdigit() else None, venue="arXiv",
+            doi=norm_doi(doi), arxiv=aid, abstract=" ".join((e.findtext("a:summary", "", ns) or "").split()),
+            oa_pdfs=[f"https://arxiv.org/pdf/{aid}"], landing=f"https://arxiv.org/abs/{aid}", sources=["arXiv"],
+        ))
+    return out
+
+
+async def src_s2(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+    headers = {"x-api-key": S2_API_KEY} if S2_API_KEY else {}
+    r = await c.get("https://api.semanticscholar.org/graph/v1/paper/search", headers=headers,
+                    params={"query": q, "limit": n,
+                            "fields": "title,authors,year,venue,externalIds,openAccessPdf,abstract,citationCount"})
+    r.raise_for_status()
+    out = []
+    for p in r.json().get("data", []):
+        ex = p.get("externalIds") or {}
+        pdf = (p.get("openAccessPdf") or {}).get("url")
+        out.append(rec(
+            title=p.get("title") or "", authors=[a["name"] for a in (p.get("authors") or [])[:8]],
+            year=p.get("year"), venue=p.get("venue") or "", doi=norm_doi(ex.get("DOI")),
+            pmid=ex.get("PubMed"), pmcid=("PMC" + ex["PubMedCentral"]) if ex.get("PubMedCentral") else None,
+            arxiv=ex.get("ArXiv"), abstract=p.get("abstract") or "", cited_by=p.get("citationCount"),
+            oa_pdfs=[pdf] if pdf else [], sources=["SemanticScholar"],
+        ))
+    return out
+
+
+async def src_doaj(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+    """DOAJ：只收录开放获取期刊，结果都能免费阅读。"""
+    d = norm_doi(q) if re.match(r"^\s*(https?://(dx\.)?doi\.org/|doi:)?10\.\d{4,}/", q, re.I) else None
+    query = f'doi:"{d}"' if d else q
+    r = await c.get(f"https://doaj.org/api/search/articles/{quote(query, safe='')}", params={"pageSize": n})
+    r.raise_for_status()
+    out = []
+    for it in r.json().get("results", []):
+        b = it.get("bibjson") or {}
+        doi = next((norm_doi(x.get("id")) for x in b.get("identifier") or [] if (x.get("type") or "").lower() == "doi"), None)
+        links = [l for l in b.get("link") or [] if l.get("url")]
+        pdfs = [l["url"] for l in links if (l.get("content_type") or "").upper() == "PDF"]
+        page = next((l["url"] for l in links if (l.get("content_type") or "").upper() != "PDF"), None)
+        y = str(b.get("year") or "")
+        out.append(rec(
+            title=b.get("title") or "", authors=[a.get("name", "") for a in (b.get("author") or [])[:8]],
+            year=int(y) if y.isdigit() else None, venue=(b.get("journal") or {}).get("title", ""),
+            doi=doi, abstract=strip_tags(b.get("abstract")), oa_pdfs=pdfs,
+            landing=page or (f"https://doi.org/{doi}" if doi else None), sources=["DOAJ"],
+        ))
+    return out
+
+
+def _core_headers() -> dict:
+    if not CORE_API_KEY:
+        raise RuntimeError("未设置 CORE_API_KEY")
+    return {"Authorization": f"Bearer {CORE_API_KEY}"}
+
+
+async def src_core(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+    """CORE：全球机构仓储里的开放全文（作者自存稿、学位论文等）。"""
+    r = await c.get("https://api.core.ac.uk/v3/search/works/", headers=_core_headers(), params={"q": q, "limit": n})
+    r.raise_for_status()
+    out = []
+    for w in r.json().get("results", []):
+        pdfs = [u for u in [w.get("downloadUrl")] if u]
+        page = next((l.get("url") for l in w.get("links") or [] if l.get("type") == "display"), None)
+        journal = next((j.get("title") for j in w.get("journals") or [] if j.get("title")), "")
+        out.append(rec(
+            title=w.get("title") or "", authors=[a.get("name", "") for a in (w.get("authors") or [])[:8]],
+            year=w.get("yearPublished"), venue=journal or w.get("publisher") or "",
+            doi=norm_doi(w.get("doi")), abstract=(w.get("abstract") or "").strip(),
+            cited_by=w.get("citationCount"), oa_pdfs=pdfs, landing=page, sources=["CORE"],
+        ))
+    return out
+
+
+_CT_STATUS = {"RECRUITING": "招募中", "NOT_YET_RECRUITING": "尚未招募", "ACTIVE_NOT_RECRUITING": "进行中（不再招募）",
+              "COMPLETED": "已完成", "TERMINATED": "已终止", "WITHDRAWN": "已撤回", "SUSPENDED": "已暂停",
+              "ENROLLING_BY_INVITATION": "受邀入组", "UNKNOWN": "状态未知"}
+_CT_TYPE = {"INTERVENTIONAL": "干预性研究", "OBSERVATIONAL": "观察性研究", "EXPANDED_ACCESS": "扩大使用"}
+
+
+async def src_ctgov(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+    """ClinicalTrials.gov：临床试验注册记录（不是论文，没有 DOI）。"""
+    r = await c.get("https://clinicaltrials.gov/api/v2/studies", params={
+        "query.term": q, "pageSize": n,
+        "fields": "NCTId,BriefTitle,OfficialTitle,OverallStatus,StartDate,Phase,StudyType,"
+                  "LeadSponsorName,BriefSummary,Condition,HasResults,EnrollmentCount"})
+    r.raise_for_status()
+    out = []
+    for st in r.json().get("studies", []):
+        p = st.get("protocolSection") or {}
+        idm, sm = p.get("identificationModule") or {}, p.get("statusModule") or {}
+        dm = p.get("designModule") or {}
+        nct = idm.get("nctId")
+        start = ((sm.get("startDateStruct") or {}).get("date") or "")[:4]
+        phases = [x for x in dm.get("phases") or [] if x != "NA"]
+        out.append(rec(
+            title=idm.get("briefTitle") or idm.get("officialTitle") or nct or "",
+            authors=[((p.get("sponsorCollaboratorsModule") or {}).get("leadSponsor") or {}).get("name", "")],
+            year=int(start) if start.isdigit() else None, venue="ClinicalTrials.gov",
+            abstract=((p.get("descriptionModule") or {}).get("briefSummary") or "").strip(),
+            landing=f"https://clinicaltrials.gov/study/{nct}" if nct else None, sources=["ClinicalTrials.gov"],
+            kind="trial", trial={
+                "nct": nct, "status": _CT_STATUS.get(sm.get("overallStatus"), sm.get("overallStatus") or ""),
+                "type": _CT_TYPE.get(dm.get("studyType"), dm.get("studyType") or ""),
+                "phase": "/".join(x.replace("EARLY_PHASE", "早期 ").replace("PHASE", "") + "期" for x in phases),
+                "conditions": (p.get("conditionsModule") or {}).get("conditions") or [],
+                "enrollment": (dm.get("enrollmentInfo") or {}).get("count"),
+                "has_results": bool(st.get("hasResults")),
+            }))
+    return out
+
+
+SOURCES = {
+    "openalex": src_openalex, "crossref": src_crossref, "pubmed": src_pubmed,
+    "europepmc": src_europepmc, "arxiv": src_arxiv, "s2": src_s2,
+    "doaj": src_doaj, "core": src_core, "ctgov": src_ctgov,
+}
+
+
+def merge(results: list[dict]) -> list[dict]:
+    """按 DOI（或标题）去重合并，保留信息最全的字段。"""
+    merged: dict[str, dict] = {}
+    for r in results:
+        if r.get("kind") == "trial":
+            merged["nct:" + str((r.get("trial") or {}).get("nct") or norm_title(r["title"]))] = r
+            continue
+        key = r["doi"] or ("t:" + norm_title(r["title"]))
+        if key == "t:":
+            continue
+        # 无 DOI 的记录也尝试用标题匹配已有记录
+        if not r["doi"]:
+            tk = norm_title(r["title"])
+            for k, m in merged.items():
+                if m.get("kind") != "trial" and norm_title(m["title"]) == tk:
+                    key = k
+                    break
+        if key not in merged:
+            merged[key] = r
+            continue
+        m = merged[key]
+        for f in ("title", "venue", "doi", "pmid", "pmcid", "arxiv", "landing", "year"):
+            if not m.get(f) and r.get(f):
+                m[f] = r[f]
+        if len(r.get("abstract") or "") > len(m.get("abstract") or ""):
+            m["abstract"] = r["abstract"]
+        if len(r["authors"]) > len(m["authors"]):
+            m["authors"] = r["authors"]
+        m["cited_by"] = max(filter(None, [m.get("cited_by"), r.get("cited_by")]), default=None)
+        m["oa_pdfs"] = list(dict.fromkeys(m["oa_pdfs"] + r["oa_pdfs"]))
+        m["sources"] = list(dict.fromkeys(m["sources"] + r["sources"]))
+    out = list(merged.values())
+    # 被越多来源命中、越有全文、被引越多 → 越靠前
+    out.sort(key=lambda m: (len(m["sources"]), bool(m["oa_pdfs"]), m.get("cited_by") or 0), reverse=True)
+    return out
+
+
+# ---------------------------------------------------------------- API
+@app.get("/api/search")
+async def search(q: str = Query(..., min_length=2), sources: str = "openalex,crossref,pubmed,europepmc,doaj,ctgov",
+                 n: int = Query(15, ge=1, le=50)):
+    chosen = [s for s in sources.split(",") if s in SOURCES]
+    async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": UA}, follow_redirects=True) as c:
+        tasks = [asyncio.wait_for(SOURCES[s](c, q, n), SOURCE_TIMEOUT) for s in chosen]
+        res = await asyncio.gather(*tasks, return_exceptions=True)
+    status, flat = {}, []
+    for s, r in zip(chosen, res):
+        if isinstance(r, Exception):
+            status[s] = "超时" if isinstance(r, (asyncio.TimeoutError, TimeoutError)) else f"失败: {type(r).__name__} {str(r)[:120]}"
+        else:
+            status[s] = len(r)
+            flat.extend(r)
+    return {"query": q, "status": status, "results": merge(flat)}
+
+
+async def find_oa(c: httpx.AsyncClient, doi: str) -> list[dict]:
+    """针对单个 DOI 汇总所有合法开放全文地址。"""
+    cands: list[dict] = []
+
+    async def unpaywall():
+        if not CONTACT_EMAIL:
+            return
+        r = await c.get(f"https://api.unpaywall.org/v2/{quote(doi)}", params={"email": CONTACT_EMAIL})
+        if r.status_code == 200:
+            for loc in r.json().get("oa_locations") or []:
+                if loc.get("url_for_pdf"):
+                    cands.append({"url": loc["url_for_pdf"], "via": f"Unpaywall ({loc.get('host_type')}, {loc.get('version')})"})
+
+    async def openalex():
+        r = await c.get(f"https://api.openalex.org/works/doi:{doi}")
+        if r.status_code == 200:
+            for loc in r.json().get("locations") or []:
+                if loc.get("is_oa") and loc.get("pdf_url"):
+                    cands.append({"url": loc["pdf_url"], "via": f"OpenAlex ({(loc.get('source') or {}).get('display_name', 'repo')})"})
+
+    async def europepmc():
+        r = await c.get("https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+                        params={"query": f'DOI:"{doi}"', "format": "json", "resultType": "lite"})
+        if r.status_code == 200:
+            for d in r.json().get("resultList", {}).get("result", []):
+                if d.get("pmcid") and d.get("isOpenAccess") == "Y":
+                    cands.append({"url": f"https://europepmc.org/articles/{d['pmcid']}?pdf=render", "via": "Europe PMC"})
+
+    async def doaj():
+        dq = quote(f'doi:"{doi}"', safe="")
+        r = await c.get(f"https://doaj.org/api/search/articles/{dq}", params={"pageSize": 3})
+        if r.status_code == 200:
+            for it in r.json().get("results", []):
+                for l in (it.get("bibjson") or {}).get("link") or []:
+                    if l.get("url"):
+                        kind = (l.get("content_type") or "网页").upper()
+                        cands.append({"url": l["url"], "via": f"DOAJ ({'PDF' if kind == 'PDF' else '网页全文'})"})
+
+    async def core():
+        if not CORE_API_KEY:
+            return
+        r = await c.get("https://api.core.ac.uk/v3/search/works/", headers=_core_headers(),
+                        params={"q": f'doi:"{doi}"', "limit": 5})
+        if r.status_code == 200:
+            for w in r.json().get("results", []):
+                if w.get("downloadUrl") and norm_doi(w.get("doi")) == doi:
+                    cands.append({"url": w["downloadUrl"], "via": "CORE (机构仓储)"})
+
+    await asyncio.gather(*(asyncio.wait_for(f(), SOURCE_TIMEOUT) for f in (unpaywall, openalex, europepmc, doaj, core)),
+                         return_exceptions=True)
+    seen, uniq = set(), []
+    for x in cands:
+        if x["url"] not in seen:
+            seen.add(x["url"])
+            uniq.append(x)
+    return uniq
+
+
+@app.get("/api/fulltext")
+async def fulltext(doi: str):
+    doi = norm_doi(doi)
+    if not doi:
+        raise HTTPException(400, "需要 DOI")
+    async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": UA}, follow_redirects=True) as c:
+        oa = await find_oa(c, doi)
+        publisher = await resolve_publisher(c, doi)
+    return {
+        "doi": doi,
+        "oa": oa,
+        "publisher_url": publisher,
+        "gateway_url": gateway_url(publisher) if publisher else None,
+        "institution_login": institution_login(publisher) if publisher else None,
+        "cached": (DL_DIR / f"{safe_name(doi)}.pdf").exists(),
+    }
+
+
+# 中转/跳板域名 → 真正的全文平台。网关只代理全文平台本身，不代理这些中转域名。
+_HOP_REWRITES = [
+    (re.compile(r"^https?://linkinghub\.elsevier\.com/retrieve/pii/(\w+)", re.I),
+     r"https://www.sciencedirect.com/science/article/pii/\1"),
+    (re.compile(r"^https?://(?:dx\.)?doi\.org/", re.I), None),
+]
+
+
+async def resolve_publisher(c: httpx.AsyncClient, doi: str) -> str | None:
+    """沿 doi.org 的跳转链逐跳解析到最终的全文平台地址（不下载正文）。"""
+    url = f"https://doi.org/{doi}"
+    for _ in range(6):
+        try:
+            r = await c.get(url, follow_redirects=False)
+        except Exception:
+            break
+        loc = r.headers.get("location")
+        if not (300 <= r.status_code < 400 and loc):
+            break
+        url = str(httpx.URL(url).join(loc))
+        for pat, rep in _HOP_REWRITES:
+            if rep and pat.match(url):
+                return pat.sub(rep, url)
+    return None if "doi.org/" in url else url
+
+
+def institution_login(url: str) -> dict | None:
+    """出版商的「机构登录 / CARSI」入口：学校若开通了 CARSI，可用统一身份认证登录。"""
+    host = urlsplit(url).hostname or ""
+    q = quote(url, safe="")
+    if host.endswith("sciencedirect.com"):
+        return {"name": "ScienceDirect 机构登录", "url": f"https://www.sciencedirect.com/user/institution/login?targetURL={q}"}
+    if host.endswith("springer.com") or host.endswith("nature.com"):
+        return {"name": "Springer Nature 机构登录", "url": f"https://wayf.springernature.com/?redirect_uri={q}"}
+    if host.endswith("wiley.com"):
+        path = quote(urlsplit(url).path, safe="")
+        return {"name": "Wiley 机构登录", "url": f"https://onlinelibrary.wiley.com/action/ssostart?redirectUri={path}"}
+    return None
+
+
+def safe_name(doi: str) -> str:
+    return re.sub(r"[^0-9A-Za-z._-]", "_", doi)[:150]
+
+
+@app.get("/api/download")
+async def download(doi: str):
+    """仅下载开放获取 PDF：逐个候选地址尝试，校验 %PDF 头后缓存。"""
+    doi = norm_doi(doi)
+    if not doi:
+        raise HTTPException(400, "需要 DOI")
+    path = DL_DIR / f"{safe_name(doi)}.pdf"
+    if path.exists():
+        return FileResponse(path, media_type="application/pdf", filename=path.name)
+    async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": UA}, follow_redirects=True) as c:
+        cands = await find_oa(c, doi)
+        cands.sort(key=lambda x: "网页" in x["via"])  # 先试 PDF 直链，网页全文放最后
+        errors = []
+        for cand in cands:
+            try:
+                r = await c.get(cand["url"])
+                if r.status_code == 200 and r.content[:5] == b"%PDF-":
+                    path.write_bytes(r.content)
+                    return FileResponse(path, media_type="application/pdf", filename=path.name)
+                errors.append(f"{cand['via']}: HTTP {r.status_code}, 非 PDF")
+            except Exception as e:
+                errors.append(f"{cand['via']}: {type(e).__name__}")
+    raise HTTPException(404, {"msg": "服务器无法直接取回 PDF（部分站点有反爬保护）。请点击页面上的开放全文链接在浏览器中打开，或用「经学校网关打开」。", "tried": errors})
+
+
+# 南华大学智能资源网关「资源导航」中与期刊论文全文相关的平台（2026-12 从导航页读取）。
+# search: 用 {q} 代入检索词；为 None 表示只能打开首页，需手动粘贴标题/DOI 检索。
+SCHOOL_PLATFORMS = [
+    {"id": "cnki", "name": "中国知网 CNKI", "lang": "zh",
+     "search": "https://kns.cnki.net/kns8s/defaultresult/index?kw={q}",
+     "note": "中文全文下载；也收录部分外文题录"},
+    {"id": "zhizhen", "name": "超星发现", "lang": "any",
+     "search": "http://ss.zhizhen.com/s?sw={q}",
+     "note": "中外文发现系统，外文常可「文献传递」到邮箱"},
+    {"id": "ebsco", "name": "EBSCO ASU/BSC", "lang": "en",
+     "search": "http://search.ebscohost.com/login.aspx?direct=true&db=asn&db=bth&bquery={q}&type=1&site=ehost-live&authtype=ip",
+     "note": "外文期刊全文"},
+    {"id": "pubmed_local", "name": "本地PubMed检索", "lang": "en",
+     "search": None, "home": "https://www.tsgyun.com", "note": "医学外文，打开后粘贴标题/PMID 检索"},
+    {"id": "cspmmed", "name": "中科医库", "lang": "en",
+     "search": None, "home": "https://medline.cspmmed.com", "note": "医学外文，打开后粘贴标题检索"},
+    {"id": "hnlat", "name": "纬度文献互助", "lang": "any",
+     "search": None, "home": "http://paper.hnlat.com/", "note": "文献互助/传递，打开后粘贴 DOI 求助"},
+    {"id": "cnki_x", "name": "知网研学", "lang": "zh",
+     "search": None, "home": "https://x.cnki.net/search", "note": ""},
+    {"id": "wos", "name": "Web of Science", "lang": "en",
+     "search": None, "home": "http://www.webofknowledge.com", "note": "引文检索，不含全文"},
+    {"id": "ieee", "name": "IEEE Xplore", "lang": "en",
+     "search": "https://ieeexplore.ieee.org/search/searchresult.jsp?queryText={q}", "note": "工程类外文全文"},
+]
+
+
+def school_links(q: str, lang: str | None = None) -> list[dict]:
+    kw = quote(q)
+    out = []
+    for p in SCHOOL_PLATFORMS:
+        if lang and p["lang"] not in ("any", lang):
+            continue
+        direct = p["search"].format(q=kw) if p["search"] else p["home"]
+        out.append({"id": p["id"], "name": p["name"], "note": p["note"],
+                    "searchable": bool(p["search"]), "url": gateway_url(direct)})
+    return out
+
+
+def is_chinese(s: str) -> bool:
+    return bool(re.search(r"[\u4e00-\u9fff]", s or ""))
+
+
+@app.get("/api/gateway-links")
+async def gateway_links(q: str):
+    """关键词级别：在学校订购的平台里检索同一组关键词。"""
+    return school_links(q)
+
+
+@app.get("/api/school-links")
+async def article_school_links(title: str, doi: str | None = None):
+    """单篇文章级别：按标题在学校平台中定位这篇文章（中文文章优先知网，外文优先超星/EBSCO/医学库）。"""
+    lang = "zh" if is_chinese(title) else "en"
+    return {"lang": lang, "copy_text": doi or title, "links": school_links(title, lang)}
+
+
+@app.get("/api/config")
+async def config():
+    return {"unpaywall": bool(CONTACT_EMAIL), "gateway_base": GATEWAY_BASE, "s2_key": bool(S2_API_KEY),
+            "core_key": bool(CORE_API_KEY)}
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index():
+    return (ROOT / "static" / "index.html").read_text(encoding="utf-8")

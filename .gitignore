@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+downloads/
+data/
+.DS_Store
+static/index.v*.html

@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell 脚本语法检查
+        run: bash -n install.sh && bash -n scripts/litsearch.sh
+
+      - name: 构建镜像
+        run: docker build -t usclitsearch:ci .
+
+      - name: 启动并自检
+        run: |
+          docker run -d --name t -p 8000:8000 -e APP_PASSWORD=ci-secret usclitsearch:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/healthz && break; sleep 1; done
+          echo; echo "未登录访问首页应为 401："
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/)" = 401
+          echo "带密码访问应为 200："
+          curl -fsS -u usc:ci-secret http://127.0.0.1:8000/ | grep -q LitSearch
+          curl -fsS -u usc:ci-secret http://127.0.0.1:8000/api/config
+          echo; echo "检索接口（外部 API 可能限流，只检查接口能返回 JSON）："
+          curl -fsS -u usc:ci-secret "http://127.0.0.1:8000/api/search?q=rhinoplasty&sources=doaj,ctgov&n=3" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['status'])"
+
+      - name: 失败时输出日志
+        if: failure()
+        run: docker logs t || true
+
+  install-script:
+    # 在干净的 Ubuntu 上完整跑一遍一键安装脚本 + 更新命令
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 运行 install.sh
+        run: |
+          git checkout -B ci
+          sudo INSTALL_DIR=/opt/usclitsearch REPO_URL="$GITHUB_WORKSPACE" BRANCH=ci bash install.sh
+      - name: 验证运维命令
+        run: |
+          sudo litsearch status
+          PW=$(sudo grep '^APP_PASSWORD=' /opt/usclitsearch/.env | cut -d= -f2)
+          test -n "$PW"
+          curl -fsS -u "usc:$PW" http://127.0.0.1:8000/api/config
+          sudo litsearch passwd ci-new-pass
+          sleep 5
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8000/healthz && break; sleep 1; done
+          curl -fsS -u usc:ci-new-pass http://127.0.0.1:8000/ | grep -q LitSearch
+          sudo git config --global --add safe.directory /opt/usclitsearch
+          sudo litsearch update
+      - name: 失败时输出日志
+        if: failure()
+        run: sudo docker logs usclitsearch || true

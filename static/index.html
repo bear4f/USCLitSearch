@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LitSearch · 文献检索</title>
+<style>
+:root{
+  --paper:#f5f2ea; --sheet:#fbf9f4; --ink:#1d1b17; --ink2:#4a463f; --mute:#8a8479; --rule:#e2dccf; --rule2:#cbc3b2;
+  --accent:#8b2e1f; --accent-ink:#fff; --accent-soft:#f0e1da; --ok:#2e6b3c; --ok-soft:#e2ecdf; --warn:#9a5b0f;
+  --serif:"Source Han Serif SC","Noto Serif SC","Noto Serif CJK SC","Songti SC","STSong",Georgia,"Times New Roman",serif;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Helvetica Neue",sans-serif;
+  --mono:"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  --paper:#15130f; --sheet:#1c1a15; --ink:#ece6d9; --ink2:#c4bcad; --mute:#8d8676; --rule:#2c2923; --rule2:#413c33;
+  --accent:#e0806a; --accent-ink:#1a0f0b; --accent-soft:#3a2420; --ok:#8cc79a; --ok-soft:#1f2e22; --warn:#e0a85a;
+}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:inherit}
+button,input,select{font:inherit;color:inherit}
+::selection{background:var(--accent-soft)}
+.mono{font-family:var(--mono);font-size:.86em;letter-spacing:-.01em}
+.eyebrow{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--mute);font-weight:600}
+
+/* ---------- 顶部：首页是大检索区，检索后收成吸顶条 ---------- */
+.hero{border-bottom:1px solid var(--rule);background:var(--paper)}
+.hero-in{max-width:1120px;margin:0 auto;padding:0 28px}
+.brand{display:flex;align-items:baseline;gap:10px;padding:22px 0 0;text-decoration:none}
+.brand b{font-family:var(--serif);font-size:20px;font-weight:700;letter-spacing:.01em}
+.brand span{font-size:12px;color:var(--mute);letter-spacing:.08em}
+.headline{font-family:var(--serif);font-weight:600;font-size:clamp(34px,5vw,54px);line-height:1.15;letter-spacing:-.01em;margin:13vh 0 10px}
+.headline em{font-style:normal;color:var(--accent)}
+.lede{color:var(--ink2);max-width:560px;margin:0 0 34px}
+.search{display:flex;align-items:stretch;border-bottom:2px solid var(--ink);max-width:760px}
+.search input{flex:1;min-width:0;border:0;background:transparent;padding:12px 2px;font-size:20px;font-family:var(--serif);outline:none}
+.search input::placeholder{color:var(--mute);opacity:.8}
+.search button{border:0;background:var(--ink);color:var(--paper);padding:0 22px;font-weight:600;letter-spacing:.06em;cursor:pointer}
+.search button:hover{background:var(--accent);color:var(--accent-ink)}
+.kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--rule2);border-radius:4px;padding:0 5px;color:var(--mute);align-self:center;margin-right:12px}
+.srcs{display:flex;flex-wrap:wrap;gap:6px;margin:16px 0 0;align-items:center}
+.srcs .lbl{font-size:12px;color:var(--mute);margin-right:4px}
+.chip{position:relative;cursor:pointer;user-select:none}
+.chip input{position:absolute;opacity:0;pointer-events:none}
+.chip span{display:inline-block;font-size:12.5px;padding:3px 10px;border:1px solid var(--rule2);border-radius:3px;color:var(--mute);transition:.12s}
+.chip input:checked+span{border-color:var(--ink);color:var(--ink);background:var(--sheet)}
+.chip input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px}
+.examples{margin:26px 0 14vh;font-size:13px;color:var(--mute)}
+.examples button{border:0;background:none;padding:0;margin:0 14px 0 6px;cursor:pointer;color:var(--ink2);border-bottom:1px dotted var(--rule2)}
+.examples button:hover{color:var(--accent);border-color:var(--accent)}
+
+body.searched .hero{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--paper) 92%,transparent);backdrop-filter:saturate(1.2) blur(8px)}
+body.searched .hero-in{display:grid;grid-template-columns:auto 1fr;column-gap:36px;align-items:end;padding-bottom:12px}
+body.searched .brand{padding:14px 0 10px;grid-row:1}
+body.searched .headline,body.searched .lede,body.searched .examples{display:none}
+body.searched .search{grid-column:2;grid-row:1;max-width:none;margin-top:10px}
+body.searched .search input{font-size:17px;padding:8px 2px}
+body.searched .srcs{grid-column:2;margin-top:8px}
+
+/* ---------- 主体：左侧筛选，右侧结果 ---------- */
+.main{max-width:1120px;margin:0 auto;padding:28px 28px 120px;display:grid;grid-template-columns:200px 1fr;gap:48px}
+.rail{position:sticky;top:150px;align-self:start;font-size:13.5px}
+.rail section{padding:0 0 18px;margin:0 0 18px;border-bottom:1px solid var(--rule)}
+.rail section:last-child{border:0}
+.rail .eyebrow{margin-bottom:10px;display:block}
+.rail label{display:flex;align-items:center;gap:8px;padding:3px 0;cursor:pointer;color:var(--ink2)}
+.rail input[type=radio],.rail input[type=checkbox]{accent-color:var(--accent);margin:0}
+.years{display:flex;align-items:center;gap:6px}
+.years input{width:100%;border:0;border-bottom:1px solid var(--rule2);background:transparent;padding:3px 0;font-family:var(--mono);font-size:13px;outline:none}
+.years input:focus{border-color:var(--ink)}
+.srcstat{display:grid;grid-template-columns:1fr auto;row-gap:4px;color:var(--ink2)}
+.srcstat .v{font-family:var(--mono);font-size:12px;text-align:right}
+.srcstat .bad{color:var(--warn)}
+
+.school{border:1px solid var(--rule);background:var(--sheet);padding:12px 16px;margin-bottom:22px;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 18px;font-size:13.5px}
+.school .eyebrow{flex-basis:100%;margin-bottom:2px}
+.school a{text-decoration:none;color:var(--ink);border-bottom:1px solid var(--rule2)}
+.school a:hover{color:var(--accent);border-color:var(--accent)}
+.school a .arr{color:var(--mute);font-size:11px;margin-left:2px}
+.summary{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;color:var(--mute);padding-bottom:10px;border-bottom:2px solid var(--ink)}
+.summary b{color:var(--ink);font-family:var(--serif);font-size:22px;font-weight:600;margin-right:4px}
+
+.list{list-style:none;margin:0;padding:0}
+.rec{display:grid;grid-template-columns:44px 1fr;gap:0 8px;padding:22px 0;border-bottom:1px solid var(--rule)}
+.rec .num{font-family:var(--mono);font-size:12px;color:var(--mute);padding-top:5px}
+.rec h3{font-family:var(--serif);font-size:18.5px;line-height:1.4;font-weight:600;margin:0 0 6px}
+.rec h3 a{text-decoration:none}
+.rec h3 a:hover{color:var(--accent)}
+.by{font-size:13.5px;color:var(--ink2)}
+.pub{font-size:13.5px;color:var(--mute);margin-top:1px}
+.pub i{font-family:var(--serif);color:var(--ink2)}
+.abs{font-size:13.5px;color:var(--ink2);margin:10px 0 0;max-width:72ch;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer}
+.abs.open{-webkit-line-clamp:unset}
+.foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:12px;font-size:12.5px;color:var(--mute)}
+.oa{color:var(--ok);font-weight:600}
+.oa::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:1px}
+.ids a{text-decoration:none;border-bottom:1px dotted var(--rule2)}
+.ids a:hover{color:var(--accent)}
+.acts{margin-left:auto;display:flex;gap:8px}
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--rule2);background:transparent;padding:5px 12px;border-radius:3px;font-size:13px;cursor:pointer;text-decoration:none;color:var(--ink);white-space:nowrap}
+.btn:hover{border-color:var(--ink)}
+.btn.primary{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.btn.primary:hover{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.big{padding:10px 18px;font-size:14px;font-weight:600}
+.btn:disabled{opacity:.5;cursor:progress}
+.kindtag{font-size:11.5px;letter-spacing:.08em;color:var(--accent);font-weight:600;margin-bottom:4px}
+.kindtag .st{color:var(--ink2);font-weight:500}
+.empty{padding:60px 0;text-align:center;color:var(--mute)}
+.sk{height:14px;background:linear-gradient(90deg,var(--rule) 0,var(--sheet) 50%,var(--rule) 100%);background-size:200% 100%;animation:sh 1.2s infinite linear;border-radius:2px;margin:8px 0}
+@keyframes sh{to{background-position:-200% 0}}
+
+/* ---------- 右侧抽屉：单篇全文 ---------- */
+.scrim{position:fixed;inset:0;background:rgba(20,16,10,.28);z-index:40;opacity:0;pointer-events:none;transition:opacity .2s}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(520px,100vw);background:var(--sheet);border-left:1px solid var(--rule2);z-index:50;transform:translateX(102%);transition:transform .25s cubic-bezier(.2,.8,.2,1),visibility 0s .25s;display:flex;flex-direction:column;visibility:hidden}
+body.drawer-open .scrim{opacity:1;pointer-events:auto}
+body.drawer-open .drawer{transform:none;visibility:visible;transition-delay:0s;box-shadow:-20px 0 60px -30px rgba(0,0,0,.35)}
+.dhead{display:flex;justify-content:space-between;align-items:center;padding:16px 26px;border-bottom:1px solid var(--rule)}
+.x{border:0;background:none;font-size:22px;line-height:1;cursor:pointer;color:var(--mute);padding:4px}
+.x:hover{color:var(--ink)}
+.dbody{overflow:auto;padding:22px 26px 60px}
+.dbody h2{font-family:var(--serif);font-size:21px;line-height:1.4;font-weight:600;margin:0 0 8px}
+.dsec{margin-top:26px}
+.dsec>.eyebrow{display:flex;justify-content:space-between;padding-bottom:8px;border-bottom:1px solid var(--ink);margin-bottom:4px}
+.row{display:flex;align-items:center;gap:14px;padding:11px 0;border-bottom:1px solid var(--rule);text-decoration:none}
+.row:hover .rn{color:var(--accent)}
+.row .rt{flex:1;min-width:0}
+.row .rn{font-weight:600;font-size:14px}
+.row .rd{font-size:12.5px;color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .go{font-size:12px;color:var(--mute);white-space:nowrap}
+.row:hover .go{color:var(--accent)}
+.note{font-size:12.5px;color:var(--mute);margin-top:10px;line-height:1.55}
+.warnline{color:var(--warn);font-size:13.5px;padding:10px 0}
+.okline{color:var(--ok);font-size:13.5px;padding:10px 0 12px;font-weight:600}
+.copybox{display:flex;align-items:center;gap:10px;background:var(--paper);border:1px solid var(--rule);padding:8px 10px;margin:10px 0 4px;font-size:12.5px}
+.copybox .mono,.copybox span.t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cite{font-family:var(--serif);font-size:13.5px;line-height:1.7;background:var(--paper);border:1px solid var(--rule);padding:12px 14px;margin:10px 0 8px;word-break:break-word}
+.linkbtn{border:0;background:none;padding:0;color:var(--accent);cursor:pointer;font-size:12.5px;white-space:nowrap}
+.err{font-size:12.5px;color:var(--warn);margin-top:8px}
+.err li{margin:2px 0}
+
+.toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);background:var(--ink);color:var(--paper);padding:9px 16px;border-radius:3px;font-size:13px;opacity:0;transition:.2s;z-index:60;pointer-events:none;max-width:90vw}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+
+@media (max-width:860px){
+  .hero-in,.main{padding-left:18px;padding-right:18px}
+  .main{grid-template-columns:1fr;gap:20px}
+  .rail{position:static;display:flex;flex-direction:column;gap:8px;font-size:13px}
+  .rail section{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;align-items:center;gap:2px 14px}
+  .rail .eyebrow{margin:0;display:inline;min-width:2.5em}
+  .rail label{padding:0}
+  .years{margin:0!important;width:100%;padding-left:calc(2.5em + 14px)}
+  .kbd{display:none}
+  .rail section.stat{display:none}
+  body.searched .hero-in{grid-template-columns:1fr}
+  body.searched .search,body.searched .srcs{grid-column:1}
+  body.searched .brand{display:none}
+  .rec{grid-template-columns:1fr}
+  .rec .num{display:none}
+  .acts{margin-left:0}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="hero-in">
+    <a class="brand" href="/"><b>LitSearch</b><span>南华大学 · 文献检索</span></a>
+    <h1 class="headline">查文献，<em>取全文</em>。</h1>
+    <p class="lede">一次检索 OpenAlex、Crossref、PubMed、Europe PMC、DOAJ、CORE 等学术库和临床试验注册库。开放全文直接下载，付费全文经学校网关、用你自己的账号打开。</p>
+    <form id="f" class="search" autocomplete="off">
+      <input id="q" type="search" placeholder="关键词、标题或 DOI" aria-label="检索词" autofocus>
+      <span class="kbd" title="按 / 聚焦检索框">/</span>
+      <button>检索</button>
+    </form>
+    <div class="srcs" id="srcs"><span class="lbl">数据源</span></div>
+    <div class="examples">试试：<button data-ex="rhinoplasty patient satisfaction">rhinoplasty patient satisfaction</button><button data-ex="鼻整形 心理">鼻整形 心理</button><button data-ex="10.1038/s41586-021-03819-2">一个 DOI</button></div>
+  </div>
+</header>
+
+<main class="main" id="main" hidden>
+  <aside class="rail">
+    <section>
+      <span class="eyebrow">排序</span>
+      <label><input type="radio" name="sort" value="rel" checked> 综合</label>
+      <label><input type="radio" name="sort" value="year"> 最新发表</label>
+      <label><input type="radio" name="sort" value="cited"> 被引最多</label>
+    </section>
+    <section>
+      <span class="eyebrow">类型</span>
+      <label><input type="radio" name="kind" value="all" checked> 全部</label>
+      <label><input type="radio" name="kind" value="article"> 论文</label>
+      <label><input type="radio" name="kind" value="trial"> 临床试验</label>
+    </section>
+    <section>
+      <span class="eyebrow">筛选</span>
+      <label><input type="checkbox" id="oaOnly"> 只看开放全文</label>
+      <label><input type="checkbox" id="absOnly"> 只看有摘要</label>
+      <div class="years" style="margin-top:8px"><input id="y1" inputmode="numeric" placeholder="起始年"><span>–</span><input id="y2" inputmode="numeric" placeholder="截止年"></div>
+    </section>
+    <section class="stat">
+      <span class="eyebrow">本次检索</span>
+      <div class="srcstat" id="srcstat"></div>
+    </section>
+  </aside>
+  <div>
+    <div class="school" id="cn" hidden></div>
+    <div class="summary" id="summary"></div>
+    <ol class="list" id="list"></ol>
+  </div>
+</main>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="获取全文">
+  <div class="dhead"><span class="eyebrow">获取全文</span><button class="x" id="close" aria-label="关闭">×</button></div>
+  <div class="dbody" id="dbody"></div>
+</aside>
+<div class="toast" id="toast"></div>
+
+<script>
+const SRC = {openalex:"OpenAlex", crossref:"Crossref", pubmed:"PubMed", europepmc:"Europe PMC", doaj:"DOAJ", core:"CORE", ctgov:"临床试验", arxiv:"arXiv", s2:"Semantic Scholar"};
+const SRC_TIP = {doaj:"开放获取期刊目录，结果均可免费阅读", core:"全球机构仓储的开放全文（需服务器设置 CORE_API_KEY）", ctgov:"ClinicalTrials.gov 临床试验注册库", arxiv:"预印本，偏理工科", s2:"Semantic Scholar，无 Key 时常被限流"};
+const DEFAULT_OFF = ["arxiv"];
+const isOA = x => x.oa_pdfs.length > 0 || x.sources.includes("DOAJ");
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const isZh = s => /[一-鿿]/.test(s || "");
+const ext = 'target="_blank" rel="noopener noreferrer"';
+let RES = [], Q = "", T = 0, CUR = -1;
+
+async function getJSON(u) {
+  const r = await fetch(u);
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+
+/* ---------- 数据源选择（记住上次的选择） ---------- */
+// 新增的数据源（上次没见过的）按默认值勾选
+const saved = JSON.parse(localStorage.getItem("ls.srcs") || "null");
+const known = JSON.parse(localStorage.getItem("ls.known") || "null") || (saved ? ["openalex","crossref","pubmed","europepmc","arxiv","s2"] : []);
+const isOn = k => saved && known.includes(k) ? saved.includes(k) : !DEFAULT_OFF.includes(k);
+$("#srcs").insertAdjacentHTML("beforeend", Object.entries(SRC).map(([k, v]) =>
+  `<label class="chip" title="${esc(SRC_TIP[k] || "")}"><input type="checkbox" value="${k}" ${isOn(k) ? "checked" : ""}><span>${v}</span></label>`).join(""));
+const chosen = () => [...document.querySelectorAll("#srcs input:checked:not(:disabled)")].map(i => i.value);
+const remember = () => { localStorage.setItem("ls.srcs", JSON.stringify(chosen())); localStorage.setItem("ls.known", JSON.stringify(Object.keys(SRC))); };
+$("#srcs").addEventListener("change", remember);
+// 服务器没配 CORE_API_KEY 时禁用 CORE
+getJSON("/api/config").then(cfg => {
+  if (cfg.core_key) return;
+  const i = document.querySelector('#srcs input[value=core]');
+  i.checked = false; i.disabled = true;
+  i.closest("label").title = "服务器未设置 CORE_API_KEY，暂不可用";
+  i.nextElementSibling.style.textDecoration = "line-through";
+}).catch(() => {});
+
+document.querySelectorAll("[data-ex]").forEach(b => b.onclick = () => { $("#q").value = b.dataset.ex; $("#f").requestSubmit(); });
+
+/* ---------- 检索 ---------- */
+$("#f").onsubmit = async e => {
+  e.preventDefault();
+  const q = $("#q").value.trim();
+  if (q.length < 2) return $("#q").focus();
+  const s = chosen();
+  if (!s.length) return toast("至少选一个数据源");
+  Q = q;
+  document.body.classList.add("searched");
+  $("#main").hidden = false;
+  $("#cn").hidden = true;
+  $("#srcstat").innerHTML = "";
+  $("#summary").innerHTML = `<span>正在检索 ${s.length} 个数据源…</span>`;
+  $("#list").innerHTML = Array.from({length: 4}, () =>
+    `<li class="rec"><div class="num"></div><div><div class="sk" style="width:82%;height:18px"></div><div class="sk" style="width:46%"></div><div class="sk" style="width:30%"></div></div></li>`).join("");
+  history.replaceState(null, "", "?q=" + encodeURIComponent(q));
+  const t0 = performance.now();
+  try {
+    const [r, cn] = await Promise.all([
+      getJSON(`/api/search?q=${encodeURIComponent(q)}&sources=${s.join(",")}`),
+      getJSON(`/api/gateway-links?q=${encodeURIComponent(q)}`).catch(() => []),
+    ]);
+    if (Q !== q) return;
+    T = (performance.now() - t0) / 1000;
+    RES = r.results;
+    renderSchool(cn, q);
+    $("#srcstat").innerHTML = Object.entries(r.status).map(([k, v]) => {
+      const bad = typeof v !== "number";
+      return `<span>${SRC[k] || k}</span><span class="v ${bad ? "bad" : ""}" title="${esc(v)}">${bad ? (String(v).includes("超时") ? "超时" : "出错") : v}</span>`;
+    }).join("");
+    render();
+  } catch (err) {
+    $("#summary").innerHTML = "";
+    $("#list").innerHTML = `<li class="empty">检索失败（${esc(err.message)}）。请确认本地服务仍在运行。</li>`;
+  }
+};
+
+function renderSchool(links, q) {
+  if (!links.length) return;
+  $("#cn").hidden = false;
+  $("#cn").innerHTML = `<span class="eyebrow">在学校数据库检索「<span style="text-transform:none;letter-spacing:0">${esc(q)}</span>」· 经网关，用你自己的账号</span>` +
+    links.map(p => `<a href="${esc(p.url)}" ${ext} title="${esc(p.note)}" ${p.searchable ? "" : `data-copy="${esc(q)}"`}>${esc(p.name)}<span class="arr">${p.searchable ? "↗" : "⧉"}</span></a>`).join("");
+}
+
+/* ---------- 前端筛选 / 排序 ---------- */
+function view() {
+  const sort = document.querySelector("[name=sort]:checked").value;
+  const y1 = parseInt($("#y1").value) || 0, y2 = parseInt($("#y2").value) || 9999;
+  const kind = document.querySelector("[name=kind]:checked").value;
+  let v = RES.map((x, i) => ({x, i})).filter(({x}) =>
+    (kind === "all" || (x.kind || "article") === kind) &&
+    (!$("#oaOnly").checked || isOA(x)) &&
+    (!$("#absOnly").checked || x.abstract) &&
+    (!x.year || (x.year >= y1 && x.year <= y2)));
+  if (sort === "year") v.sort((a, b) => (b.x.year || 0) - (a.x.year || 0));
+  if (sort === "cited") v.sort((a, b) => (b.x.cited_by ?? -1) - (a.x.cited_by ?? -1));
+  return v;
+}
+document.querySelector(".rail").addEventListener("input", () => RES.length && render());
+
+function authors(a) {
+  if (!a.length) return "";
+  return esc(a.slice(0, 6).join(", ")) + (a.length > 6 ? ` <span style="color:var(--mute)">等 ${a.length} 人</span>` : "");
+}
+
+function render() {
+  const v = view();
+  $("#summary").innerHTML = `<span><b>${v.length}</b>篇${v.length !== RES.length ? `（共 ${RES.length}，已筛选）` : ""}</span><span>合并去重 · 用时 ${T.toFixed(1)} 秒</span>`;
+  if (!v.length) { $("#list").innerHTML = `<li class="empty">没有符合条件的结果。换个关键词，或放宽筛选。</li>`; return; }
+  $("#list").innerHTML = v.map(({x, i}, n) => x.kind === "trial" ? trialHTML(x, n) : `
+    <li class="rec">
+      <div class="num">${String(n + 1).padStart(2, "0")}</div>
+      <div>
+        <h3>${x.landing ? `<a href="${esc(x.landing)}" ${ext}>${esc(x.title)}</a>` : esc(x.title)}</h3>
+        <div class="by">${authors(x.authors)}</div>
+        <div class="pub">${x.venue ? `<i>${esc(x.venue)}</i>` : ""}${x.year ? ` · ${x.year}` : ""}${x.cited_by != null ? ` · 被引 ${x.cited_by}` : ""}</div>
+        ${x.abstract ? `<p class="abs" title="点击展开 / 收起">${esc(x.abstract.replace(/^\s*(abstract|摘要)[\s:：]*/i, ""))}</p>` : ""}
+        <div class="foot">
+          ${isOA(x) ? `<span class="oa">开放全文</span>` : ""}
+          <span class="ids">${x.doi ? `<a class="mono" href="https://doi.org/${esc(x.doi)}" ${ext}>${esc(x.doi)}</a>` : ""}${x.pmid ? ` · <span class="mono">PMID ${esc(x.pmid)}</span>` : ""}</span>
+          <span>${esc(x.sources.join(" · "))}</span>
+          <span class="acts">
+            <button class="btn" data-act="cite" data-i="${i}">引用</button>
+            <button class="btn primary" data-act="ft" data-i="${i}">获取全文 →</button>
+          </span>
+        </div>
+      </div>
+    </li>`).join("");
+}
+
+/* ---------- 临床试验条目（不是论文：没有全文 / 引用按钮） ---------- */
+function trialHTML(x, n) {
+  const t = x.trial || {};
+  const meta = [t.type, t.phase, t.enrollment ? `${t.enrollment} 人` : "", x.year ? `${x.year} 年开始` : ""].filter(Boolean).join(" · ");
+  return `
+    <li class="rec trial">
+      <div class="num">${String(n + 1).padStart(2, "0")}</div>
+      <div>
+        <div class="kindtag">临床试验${t.status ? ` · <span class="st">${esc(t.status)}</span>` : ""}${t.has_results ? ` · <span class="oa">已发布结果</span>` : ""}</div>
+        <h3><a href="${esc(x.landing)}" ${ext}>${esc(x.title)}</a></h3>
+        <div class="by">${esc(x.authors.filter(Boolean).join(", "))}</div>
+        <div class="pub">${esc(meta)}</div>
+        ${t.conditions?.length ? `<div class="pub">适应证：${esc(t.conditions.slice(0, 5).join("、"))}</div>` : ""}
+        ${x.abstract ? `<p class="abs" title="点击展开 / 收起">${esc(x.abstract)}</p>` : ""}
+        <div class="foot">
+          <span class="ids"><span class="mono">${esc(t.nct || "")}</span></span>
+          <span>ClinicalTrials.gov</span>
+          <span class="acts">
+            <button class="btn" data-copy="${esc(t.nct || "")}">复制编号</button>
+            <a class="btn primary" href="${esc(x.landing)}" ${ext}>查看试验 ↗</a>
+          </span>
+        </div>
+      </div>
+    </li>`;
+}
+
+/* ---------- 引用（GB/T 7714 期刊格式，近似） ---------- */
+function gbAuthor(n) {
+  n = n.trim();
+  if (isZh(n)) return n;
+  const p = n.split(/\s+/);
+  if (p.length < 2) return n.toUpperCase();
+  const last = p.pop();
+  return last.toUpperCase() + " " + p.map(w => w[0].toUpperCase()).join(" ");
+}
+function citeOf(x) {
+  const a = x.authors || [];
+  const etal = a.length > 3 ? (isZh(x.title) ? ", 等" : ", et al") : "";
+  const au = a.slice(0, 3).map(gbAuthor).join(", ") + etal;
+  return `${au ? au + ". " : ""}${x.title}[J]. ${x.venue || ""}${x.year ? ", " + x.year : ""}.${x.doi ? " DOI: " + x.doi + "." : ""}`;
+}
+
+/* ---------- 抽屉：单篇获取全文 ---------- */
+function openDrawer(i) {
+  const x = RES[i]; CUR = i;
+  document.body.classList.add("drawer-open");
+  $("#drawer").setAttribute("aria-hidden", "false");
+  $("#dbody").scrollTop = 0;
+  const sk = `<div class="sk" style="width:70%"></div><div class="sk" style="width:50%"></div>`;
+  $("#dbody").innerHTML = `
+    <h2>${esc(x.title)}</h2>
+    <div class="pub">${x.venue ? `<i>${esc(x.venue)}</i>` : ""}${x.year ? ` · ${x.year}` : ""}${x.doi ? ` · <span class="mono">${esc(x.doi)}</span>` : ""}</div>
+    <div class="dsec"><div class="eyebrow"><span>① 开放全文</span><span>免登录</span></div><div id="d-oa">${x.doi ? sk : `<div class="warnline">这条没有 DOI，无法查询开放全文。</div>`}</div></div>
+    <div class="dsec"><div class="eyebrow"><span>② 学校数据库</span><span>经网关 · 用你自己的账号</span></div><div id="d-school">${sk}</div></div>
+    <div class="dsec" id="d-pubwrap" hidden><div class="eyebrow"><span>③ 出版商原文</span></div><div id="d-pub"></div></div>
+    <div class="dsec"><div class="eyebrow"><span>引用</span><span>GB/T 7714</span></div>
+      <div class="cite" id="d-cite">${esc(citeOf(x))}</div>
+      <button class="btn" data-copy-from="#d-cite">复制引用</button></div>`;
+
+  getJSON(`/api/school-links?title=${encodeURIComponent(x.title)}${x.doi ? `&doi=${encodeURIComponent(x.doi)}` : ""}`).then(sl => {
+    if (CUR !== i) return;
+    const copy = id => id === "pubmed_local" && x.pmid ? x.pmid : sl.copy_text;
+    $("#d-school").innerHTML =
+      `<div class="copybox"><span class="mono">${esc(sl.copy_text)}</span><button class="linkbtn" data-copy="${esc(sl.copy_text)}">复制${x.doi ? " DOI" : "标题"}</button></div>` +
+      sl.links.map(p => `<a class="row" href="${esc(p.url)}" ${ext} ${p.searchable ? "" : `data-copy="${esc(copy(p.id))}"`}>
+          <div class="rt"><div class="rn">${esc(p.name)}</div>${p.note ? `<div class="rd">${esc(p.note)}</div>` : ""}</div>
+          <span class="go">${p.searchable ? "带标题检索 ↗" : "复制后打开 ⧉"}</span></a>`).join("") +
+      `<div class="note">「复制后打开」的平台不支持直接带参数检索：点击时会把 ${x.doi ? "DOI" : "标题"} 复制到剪贴板，进入后粘贴即可。首次使用需要在网关页面登录。</div>`;
+  }).catch(e => { if (CUR === i) $("#d-school").innerHTML = `<div class="warnline">读取学校平台列表失败（${esc(e.message)}）</div>`; });
+
+  if (!x.doi) return;
+  getJSON(`/api/fulltext?doi=${encodeURIComponent(x.doi)}`).then(r => {
+    if (CUR !== i) return;
+    $("#d-oa").innerHTML = r.oa.length
+      ? `<div class="okline">找到 ${r.oa.length} 个开放来源</div>
+         <button class="btn primary big" data-dl="${esc(x.doi)}">下载 PDF${r.cached ? "（已缓存）" : ""}</button>
+         <div id="d-dlerr"></div>
+         <div style="margin-top:12px">${r.oa.map(o => `<a class="row" href="${esc(o.url)}" ${ext}><div class="rt"><div class="rn">${esc(o.via)}</div><div class="rd mono">${esc(o.url)}</div></div><span class="go">打开 ↗</span></a>`).join("")}</div>`
+      : `<div class="warnline">没有找到开放全文。请用下面的学校数据库。</div>`;
+    if (r.gateway_url) {
+      $("#d-pubwrap").hidden = false;
+      $("#d-pub").innerHTML = `
+        <a class="row" href="${esc(r.gateway_url)}" ${ext}><div class="rt"><div class="rn">经学校网关打开出版商页面</div><div class="rd mono">${esc(r.publisher_url)}</div></div><span class="go">↗</span></a>
+        ${r.institution_login ? `<a class="row" href="${esc(r.institution_login.url)}" ${ext}><div class="rt"><div class="rn">${esc(r.institution_login.name)}</div><div class="rd">CARSI 机构登录</div></div><span class="go">↗</span></a>` : ""}
+        <div class="note">网关只代理学校已订购并配置的数据库；如果打开报 500，说明这家出版商不在网关范围内，请回到 ② 的平台查找。</div>`;
+    }
+  }).catch(e => { if (CUR === i) $("#d-oa").innerHTML = `<div class="warnline">查询开放全文失败（${esc(e.message)}）</div>`; });
+}
+
+function closeDrawer() {
+  document.body.classList.remove("drawer-open");
+  $("#drawer").setAttribute("aria-hidden", "true");
+  CUR = -1;
+}
+
+async function download(btn) {
+  const doi = btn.dataset.dl, old = btn.textContent;
+  btn.disabled = true; btn.textContent = "正在下载…";
+  $("#d-dlerr").innerHTML = "";
+  try {
+    const r = await fetch(`/api/download?doi=${encodeURIComponent(doi)}`);
+    if (!r.ok) {
+      const d = (await r.json().catch(() => ({}))).detail || {};
+      $("#d-dlerr").innerHTML = `<div class="err">${esc(d.msg || "下载失败")}${d.tried?.length ? `<ul>${d.tried.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}</div>`;
+      return;
+    }
+    const blob = await r.blob();
+    const name = (r.headers.get("content-disposition") || "").match(/filename\*?=(?:utf-8'')?"?([^";]+)/i)?.[1] || doi.replace(/[^\w.-]+/g, "_") + ".pdf";
+    const a = Object.assign(document.createElement("a"), {href: URL.createObjectURL(blob), download: decodeURIComponent(name)});
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast("已开始下载");
+  } catch (e) {
+    $("#d-dlerr").innerHTML = `<div class="err">下载失败（${esc(e.message)}）</div>`;
+  } finally { btn.disabled = false; btn.textContent = old; }
+}
+
+/* ---------- 通用交互 ---------- */
+let tt;
+function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.add("on"); clearTimeout(tt); tt = setTimeout(() => t.classList.remove("on"), 2200); }
+async function copy(text, msg) {
+  try { await navigator.clipboard.writeText(text); toast(msg || "已复制"); }
+  catch { toast("复制失败，请手动选择文本"); }
+}
+
+document.addEventListener("click", e => {
+  const el = e.target.closest("[data-act],[data-copy],[data-copy-from],[data-dl],.abs");
+  if (!el) return;
+  if (el.matches(".abs")) return el.classList.toggle("open");
+  if (el.dataset.dl) return download(el);
+  if (el.dataset.copyFrom) return copy($(el.dataset.copyFrom).textContent, "已复制引用");
+  if (el.dataset.copy != null) {
+    // 链接照常在新标签打开，同时复制检索词
+    copy(el.dataset.copy, el.tagName === "A" ? "已复制，进入平台后粘贴检索" : "已复制");
+    return;
+  }
+  const i = +el.dataset.i;
+  if (el.dataset.act === "ft") openDrawer(i);
+  if (el.dataset.act === "cite") copy(citeOf(RES[i]), "已复制引用（GB/T 7714）");
+});
+$("#close").onclick = closeDrawer;
+$("#scrim").onclick = closeDrawer;
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") closeDrawer();
+  if (e.key === "/" && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); $("#q").focus(); $("#q").select(); }
+});
+
+// 支持 ?q= 直接打开检索
+const q0 = new URLSearchParams(location.search).get("q");
+if (q0) { $("#q").value = q0; $("#f").requestSubmit(); }
+</script>
+</body>
+</html>

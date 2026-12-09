@@ -1,0 +1,10 @@
+.venv
+.git
+.github
+.env
+downloads
+data
+__pycache__
+*.md
+static/index.v*.html
+.DS_Store
