@@ -81,6 +81,16 @@ body.searched .srcs{grid-column:2;margin-top:8px}
 .srcstat{display:grid;grid-template-columns:1fr auto;row-gap:4px;color:var(--ink2)}
 .srcstat .v{font-family:var(--mono);font-size:12px;text-align:right}
 .srcstat .bad{color:var(--warn)}
+.srcstat .wait{color:var(--mute)}
+.srcstat .wait::after{content:"";display:inline-block;width:9px;height:9px;margin-left:6px;border:1.5px solid var(--rule2);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-1px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.summary .live{color:var(--accent)}
+.summary .pill{border:1px solid var(--accent);color:var(--accent);background:transparent;border-radius:999px;padding:2px 10px;font-size:12px;cursor:pointer;margin-left:8px}
+.more{list-style:none;text-align:center;padding:26px 0 40px}
+.recent{margin-top:14px}
+.recent button{border:0;background:none;padding:0;margin:0 12px 0 4px;cursor:pointer;color:var(--ink2);border-bottom:1px dotted var(--rule2)}
+.recent button:hover{color:var(--accent);border-color:var(--accent)}
+.recent .clr{color:var(--mute);border:0;font-size:12px}
 
 .school{border:1px solid var(--rule);background:var(--sheet);padding:12px 16px;margin-bottom:22px;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 18px;font-size:13.5px}
 .school .eyebrow{flex-basis:100%;margin-bottom:2px}
@@ -88,6 +98,8 @@ body.searched .srcs{grid-column:2;margin-top:8px}
 .school a:hover{color:var(--accent);border-color:var(--accent)}
 .school a .arr{color:var(--mute);font-size:11px;margin-left:2px}
 .summary{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;color:var(--mute);padding-bottom:10px;border-bottom:2px solid var(--ink)}
+.summary{flex-wrap:wrap;gap:4px 14px}
+.summary>span:first-child{white-space:nowrap}
 .summary b{color:var(--ink);font-family:var(--serif);font-size:22px;font-weight:600;margin-right:4px}
 
 .list{list-style:none;margin:0;padding:0}
@@ -178,12 +190,13 @@ body.drawer-open .drawer{transform:none;visibility:visible;transition-delay:0s;b
     <h1 class="headline">查文献，<em>取全文</em>。</h1>
     <p class="lede">一次检索 OpenAlex、Crossref、PubMed、Europe PMC、DOAJ、CORE 等学术库和临床试验注册库。开放全文直接下载，付费全文经学校网关、用你自己的账号打开。</p>
     <form id="f" class="search" autocomplete="off">
-      <input id="q" type="search" placeholder="关键词、标题或 DOI（多个关键词用 ; 分隔）" aria-label="检索词" autofocus>
+      <input id="q" type="search" placeholder="关键词、标题或 DOI（多个关键词用 ; 分隔）" aria-label="检索词" autofocus list="hist" autocomplete="off"><datalist id="hist"></datalist>
       <span class="kbd" title="按 / 聚焦检索框">/</span>
       <button>检索</button>
     </form>
     <div class="srcs" id="srcs"><span class="lbl">数据源</span></div>
     <div class="examples">试试：<button data-ex="rhinoplasty patient satisfaction">rhinoplasty patient satisfaction</button><button data-ex="鼻整形 心理">鼻整形 心理</button><button data-ex="rhinoplasty; anxiety; depression">多关键词同时命中</button><button data-ex="10.1093/asjof/ojag043 10.7759/cureus.5283">多个 DOI</button>
+      <div class="recent" id="recent" hidden></div>
       <div class="tips">检索规则：直接粘贴 DOI（可多个）→ 精确查找这几篇；关键词之间用 <code>;</code> <code>，</code> <code>、</code> 或 <code>AND</code> 分隔 → 要求同时命中；其余按普通关键词检索。</div></div>
   </div>
 </header>
@@ -267,45 +280,118 @@ getJSON("/api/config").then(cfg => {
 
 document.querySelectorAll("[data-ex]").forEach(b => b.onclick = () => { $("#q").value = b.dataset.ex; $("#f").requestSubmit(); });
 
-/* ---------- 检索 ---------- */
-$("#f").onsubmit = async e => {
+/* ---------- 最近检索 ---------- */
+const HIST_KEY = "ls.hist";
+const hist = () => JSON.parse(localStorage.getItem(HIST_KEY) || "[]");
+function pushHist(q) { localStorage.setItem(HIST_KEY, JSON.stringify([q, ...hist().filter(x => x !== q)].slice(0, 10))); renderHist(); }
+function renderHist() {
+  const h = hist();
+  $("#hist").innerHTML = h.map(x => `<option value="${esc(x)}">`).join("");
+  $("#recent").hidden = !h.length;
+  $("#recent").innerHTML = "最近：" + h.slice(0, 6).map(x => `<button data-rq="${esc(x)}">${esc(x.length > 40 ? x.slice(0, 40) + "…" : x)}</button>`).join("")
+    + `<button class="clr" data-rq="">清除</button>`;
+}
+$("#recent").addEventListener("click", e => {
+  const b = e.target.closest("[data-rq]"); if (!b) return;
+  if (!b.dataset.rq) { localStorage.removeItem(HIST_KEY); return renderHist(); }
+  $("#q").value = b.dataset.rq; $("#f").requestSubmit();
+});
+renderHist();
+
+/* ---------- 检索（逐个数据源推送结果） ---------- */
+let CTRL = null, N = 15, LIVE = false, STALE = false;
+
+// 读取 /api/search/stream 的 Server-Sent Events；不支持流式时退回普通接口
+async function streamSearch(url, signal, onSnap) {
+  const r = await fetch(url.replace("/api/search?", "/api/search/stream?"), {signal});
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  if (!r.body?.getReader) return onSnap(await getJSON(url));
+  const rd = r.body.getReader(), dec = new TextDecoder();
+  let buf = "", got = false;
+  for (;;) {
+    const {value, done} = await rd.read();
+    if (done) break;
+    buf += dec.decode(value, {stream: true});
+    let k;
+    while ((k = buf.indexOf("\n\n")) >= 0) {
+      const ev = buf.slice(0, k); buf = buf.slice(k + 2);
+      const line = ev.split("\n").find(l => l.startsWith("data: "));
+      if (line) { got = true; onSnap(JSON.parse(line.slice(6))); }
+    }
+  }
+  if (!got) onSnap(await getJSON(url));
+}
+
+async function runSearch(q, n = 15) {
+  const s = chosen();
+  if (!s.length) return toast("至少选一个数据源");
+  const more = q === Q && n > N && RES.length;
+  CTRL?.abort(); CTRL = new AbortController();
+  const ctrl = CTRL;
+  Q = q; N = n; STALE = false;
+  document.body.classList.add("searched");
+  $("#main").hidden = false;
+  if (!more) {
+    $("#cn").hidden = true;
+    $("#modebar").hidden = true;
+    $("#srcstat").innerHTML = "";
+    $("#summary").innerHTML = `<span>正在检索 ${s.length} 个数据源…</span>`;
+    $("#list").innerHTML = Array.from({length: 4}, () =>
+      `<li class="rec"><div class="num"></div><div><div class="sk" style="width:82%;height:18px"></div><div class="sk" style="width:46%"></div><div class="sk" style="width:30%"></div></div></li>`).join("");
+    window.scrollTo({top: 0});
+    getJSON(`/api/gateway-links?q=${encodeURIComponent(q)}`).then(cn => Q === q && renderSchool(cn, q)).catch(() => {});
+  }
+  history.replaceState(null, "", "?q=" + encodeURIComponent(q));
+  const t0 = performance.now();
+  const url = `/api/search?q=${encodeURIComponent(q)}&sources=${s.join(",")}&n=${n}`;
+  let first = true;
+  try {
+    await streamSearch(url, ctrl.signal, r => {
+      if (ctrl !== CTRL) return;
+      T = (performance.now() - t0) / 1000;
+      LIVE = r.partial; META = r;
+      if (first || !r.partial) renderMode(r);
+      renderStatus(r.status);
+      const showing = $("#list").querySelector(".rec h3");
+      // 用户已经往下读了：新结果先不打乱列表，给个提示
+      if (!more && !first && showing && window.scrollY > 300 && r.results.length !== RES.length) {
+        RES = r.results; STALE = true; return renderSummary();
+      }
+      RES = r.results;
+      if (r.partial && !r.results.length) return renderSummary();
+      first = false;
+      render();
+    });
+    if (ctrl === CTRL) pushHist(q);
+  } catch (err) {
+    if (err.name === "AbortError" || ctrl !== CTRL) return;
+    $("#summary").innerHTML = "";
+    $("#list").innerHTML = `<li class="empty">检索失败（${esc(err.message)}）。请稍后重试。</li>`;
+  }
+}
+
+$("#f").onsubmit = e => {
   e.preventDefault();
   const q = $("#q").value.trim();
   if (q.length < 2) return $("#q").focus();
-  const s = chosen();
-  if (!s.length) return toast("至少选一个数据源");
-  Q = q;
-  document.body.classList.add("searched");
-  $("#main").hidden = false;
-  $("#cn").hidden = true;
-  $("#modebar").hidden = true;
-  $("#srcstat").innerHTML = "";
-  $("#summary").innerHTML = `<span>正在检索 ${s.length} 个数据源…</span>`;
-  $("#list").innerHTML = Array.from({length: 4}, () =>
-    `<li class="rec"><div class="num"></div><div><div class="sk" style="width:82%;height:18px"></div><div class="sk" style="width:46%"></div><div class="sk" style="width:30%"></div></div></li>`).join("");
-  history.replaceState(null, "", "?q=" + encodeURIComponent(q));
-  const t0 = performance.now();
-  try {
-    const [r, cn] = await Promise.all([
-      getJSON(`/api/search?q=${encodeURIComponent(q)}&sources=${s.join(",")}`),
-      getJSON(`/api/gateway-links?q=${encodeURIComponent(q)}`).catch(() => []),
-    ]);
-    if (Q !== q) return;
-    T = (performance.now() - t0) / 1000;
-    RES = r.results;
-    META = r;
-    renderMode(r);
-    renderSchool(cn, q);
-    $("#srcstat").innerHTML = Object.entries(r.status).map(([k, v]) => {
-      const bad = typeof v !== "number";
-      return `<span>${SRC[k] || k}</span><span class="v ${bad ? "bad" : ""}" title="${esc(v)}">${bad ? (String(v).includes("超时") ? "超时" : "出错") : v}</span>`;
-    }).join("");
-    render();
-  } catch (err) {
-    $("#summary").innerHTML = "";
-    $("#list").innerHTML = `<li class="empty">检索失败（${esc(err.message)}）。请确认本地服务仍在运行。</li>`;
-  }
+  runSearch(q, 15);
 };
+
+function renderStatus(st) {
+  $("#srcstat").innerHTML = Object.entries(st).map(([k, v]) => {
+    const wait = v === "检索中", bad = !wait && typeof v !== "number";
+    return `<span>${SRC[k] || k}</span><span class="v ${wait ? "wait" : bad ? "bad" : ""}" title="${esc(v)}">${wait ? "" : bad ? (String(v).includes("超时") ? "超时" : "出错") : v}</span>`;
+  }).join("");
+}
+
+function renderSummary(v = view()) {
+  const waiting = (META.pending || []).map(k => SRC[k] || k);
+  const right = LIVE
+    ? `<span class="live">已出 ${RES.length} 篇，还在等 ${esc(waiting.join("、"))}…</span>`
+    : `<span>合并去重 · ${META.cached ? "来自缓存" : `用时 ${T.toFixed(1)} 秒`}</span>`;
+  $("#summary").innerHTML = `<span><b>${v.length}</b>篇${v.length !== RES.length ? `（共 ${RES.length}，已筛选）` : ""}${STALE ? `<button class="pill" id="refresh">有新结果，点此更新</button>` : ""}</span>${right}`;
+}
+$("#summary").addEventListener("click", e => { if (e.target.id === "refresh") { STALE = false; render(); } });
 
 function renderMode(r) {
   const bar = $("#modebar"), multi = (r.terms || []).length > 1;
@@ -346,6 +432,8 @@ function view() {
   return v;
 }
 document.querySelector(".rail").addEventListener("input", () => RES.length && render());
+let srcT;
+document.querySelector("#srcs").addEventListener("change", () => { clearTimeout(srcT); srcT = setTimeout(() => Q && runSearch(Q, 15), 600); });
 
 function authors(a) {
   if (!a.length) return "";
@@ -354,8 +442,9 @@ function authors(a) {
 
 function render() {
   const v = view();
-  $("#summary").innerHTML = `<span><b>${v.length}</b>篇${v.length !== RES.length ? `（共 ${RES.length}，已筛选）` : ""}</span><span>合并去重 · 用时 ${T.toFixed(1)} 秒</span>`;
-  if (!v.length) { $("#list").innerHTML = `<li class="empty">没有符合条件的结果。换个关键词，或放宽筛选。</li>`; return; }
+  STALE = false;
+  renderSummary(v);
+  if (!v.length) { $("#list").innerHTML = LIVE ? "" : `<li class="empty">没有符合条件的结果。换个关键词，或放宽筛选。</li>`; return; }
   $("#list").innerHTML = v.map(({x, i}, n) => x.kind === "trial" ? trialHTML(x, n) : `
     <li class="rec">
       <div class="num">${String(n + 1).padStart(2, "0")}</div>
@@ -375,7 +464,14 @@ function render() {
           </span>
         </div>
       </div>
-    </li>`).join("");
+    </li>`).join("") + moreHTML();
+}
+
+// 「加载更多」：每个数据源多取一些（15 → 30 → 50）
+function moreHTML() {
+  if (LIVE || META.mode === "doi" || N >= 50) return "";
+  const next = N < 30 ? 30 : 50;
+  return `<li class="more"><button class="btn" data-more="${next}">加载更多（每个数据源 ${next} 条）</button></li>`;
 }
 
 /* ---------- 临床试验条目（不是论文：没有全文 / 引用按钮） ---------- */
@@ -421,6 +517,17 @@ function citeOf(x) {
 }
 
 /* ---------- 抽屉：单篇获取全文 ---------- */
+// 鼠标移到「获取全文」上就提前查询，打开抽屉时通常已经有结果
+const FT = new Map();
+function ftInfo(doi) {
+  if (!FT.has(doi)) FT.set(doi, getJSON(`/api/fulltext?doi=${encodeURIComponent(doi)}`).catch(e => { FT.delete(doi); throw e; }));
+  return FT.get(doi);
+}
+document.addEventListener("pointerover", e => {
+  const b = e.target.closest?.('[data-act="ft"]');
+  const x = b && RES[+b.dataset.i];
+  if (x?.doi) ftInfo(x.doi).catch(() => {});
+});
 function openDrawer(i) {
   const x = RES[i]; CUR = i;
   document.body.classList.add("drawer-open");
@@ -449,7 +556,7 @@ function openDrawer(i) {
   }).catch(e => { if (CUR === i) $("#d-school").innerHTML = `<div class="warnline">读取学校平台列表失败（${esc(e.message)}）</div>`; });
 
   if (!x.doi) return;
-  getJSON(`/api/fulltext?doi=${encodeURIComponent(x.doi)}`).then(r => {
+  ftInfo(x.doi).then(r => {
     if (CUR !== i) return;
     $("#d-oa").innerHTML = r.oa.length
       ? `<div class="okline">找到 ${r.oa.length} 个开放来源</div>
@@ -491,6 +598,7 @@ async function download(btn) {
     const name = (r.headers.get("content-disposition") || "").match(/filename\*?=(?:utf-8'')?"?([^";]+)/i)?.[1] || doi.replace(/[^\w.-]+/g, "_") + ".pdf";
     const a = Object.assign(document.createElement("a"), {href: URL.createObjectURL(blob), download: decodeURIComponent(name)});
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    FT.delete(doi);
     toast("已开始下载");
   } catch (e) {
     $("#d-dlerr").innerHTML = `<div class="err">下载失败（${esc(e.message)}）</div>`;
@@ -506,6 +614,8 @@ async function copy(text, msg) {
 }
 
 document.addEventListener("click", e => {
+  const mb = e.target.closest("[data-more]");
+  if (mb) { mb.disabled = true; mb.textContent = "正在加载…"; return runSearch(Q, +mb.dataset.more); }
   const el = e.target.closest("[data-act],[data-copy],[data-copy-from],[data-dl],.abs");
   if (!el) return;
   if (el.matches(".abs")) return el.classList.toggle("open");
@@ -529,7 +639,7 @@ document.addEventListener("keydown", e => {
 
 // 支持 ?q= 直接打开检索
 const q0 = new URLSearchParams(location.search).get("q");
-if (q0) { $("#q").value = q0; $("#f").requestSubmit(); }
+if (q0) { $("#q").value = q0; runSearch(q0.trim(), 15); }
 </script>
 </body>
 </html>

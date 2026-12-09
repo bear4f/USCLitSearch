@@ -11,6 +11,10 @@
 		dns cloudflare {env.CF_API_TOKEN}
 		resolvers 1.1.1.1
 	}
-	encode gzip
-	reverse_proxy litsearch:8000
+	# 检索结果是逐步推送的（/api/search/stream），不压缩、不缓冲
+	@compress not path /api/search/stream
+	encode @compress gzip
+	reverse_proxy litsearch:8000 {
+		flush_interval -1
+	}
 }

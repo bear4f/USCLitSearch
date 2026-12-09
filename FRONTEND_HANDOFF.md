@@ -154,3 +154,14 @@
 | `results[].trial` | 临床试验信息：`nct, status, type, phase, conditions, enrollment, has_results` |
 
 数据源新增 `doaj`、`core`（`/api/config` 的 `core_key` 为 false 时禁用该开关）、`ctgov`（临床试验）。
+
+## 流式检索 `/api/search/stream`
+
+参数与 `/api/search` 相同，返回 `text/event-stream`。每个数据源完成后推一条 `data: {…}`，内容是**合并后的完整结果快照**（不是增量），字段同 `/api/search`，另有：
+
+- `partial`：`true` 表示还有数据源在检索；最后一条为 `false`
+- `pending`：还在检索的数据源列表
+- `status[源]`：`"检索中"` / 结果条数 / `"超时"` / `"失败: …"`
+- `cached`：`true` 表示来自服务器缓存（只推一条）
+
+前端每收到一条就整体重绘即可；新检索时用 `AbortController` 中止上一次。`missing_dois` 只在最后一条里有意义。

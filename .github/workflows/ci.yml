@@ -35,6 +35,11 @@ jobs:
           echo "多关键词检索："
           curl -fsS -u usc:ci-secret "http://127.0.0.1:8000/api/search?q=rhinoplasty;anxiety&sources=pubmed,doaj&n=3" \
             | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['mode'], d['terms'], d['status']); assert d['mode']=='multi'"
+          # 流式检索：先推一个「检索中」快照，最后一个快照 partial=false
+          curl -fsSN -u usc:ci-secret "http://127.0.0.1:8000/api/search/stream?q=rhinoplasty&sources=pubmed,doaj&n=3" > s.txt
+          python3 -c "import json; ev=[json.loads(l[6:]) for l in open('s.txt') if l.startswith('data: ')]; print(len(ev), [e['pending'] for e in ev]); assert len(ev)>=2 and ev[0]['partial'] and not ev[-1]['partial'] and ev[-1]['results']"
+          # 第二次命中缓存
+          curl -fsSN -u usc:ci-secret "http://127.0.0.1:8000/api/search/stream?q=rhinoplasty&sources=pubmed,doaj&n=3" | grep -q '"cached": true'
 
       - name: 失败时输出日志
         if: failure()

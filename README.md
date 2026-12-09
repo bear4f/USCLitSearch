@@ -109,7 +109,8 @@ curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh
 | `OPENALEX_API_KEY` | 可选 |
 | `GATEWAY_BASE` | 学校网关地址，默认 `https://yglib.usc.edu.cn` |
 | `DOWNLOAD_TIMEOUT` | 下载 PDF 时每个来源的最长等待秒数，默认 60 |
-| `SOURCE_TIMEOUT` | 单个数据源最长等待秒数，默认 12 |
+| `SOURCE_TIMEOUT` | 单个数据源最长等待秒数，默认 12（结果是逐个数据源推送的，慢的数据源不会拖住已返回的结果；最近失败过的数据源只等 6 秒） |
+| `SEARCH_CACHE_TTL` | 同一检索的结果缓存秒数，默认 900；有数据源出错时只缓存 90 秒 |
 | `PIP_INDEX_URL` / `GOPROXY` | 构建镜像时的 pip / Go 源（国内 VPS 可换镜像） |
 
 ## 本地开发

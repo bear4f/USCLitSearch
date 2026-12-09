@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import html
+import json
 import time
 import os
 import re
@@ -32,7 +33,7 @@ from urllib.parse import quote, urlsplit, urljoin
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "").strip()
 OPENALEX_API_KEY = os.getenv("OPENALEX_API_KEY", "").strip()
@@ -459,38 +460,48 @@ def merge(results: list[dict]) -> list[dict]:
 
 
 # ---------------------------------------------------------------- API
-@app.get("/api/search")
-async def search(q: str = Query(..., min_length=2), sources: str = "openalex,crossref,pubmed,europepmc,doaj,ctgov",
-                 n: int = Query(15, ge=1, le=50)):
-    """三种检索方式自动识别：
-    1. 输入里有 DOI → 按 DOI 精确查找（可一次粘贴多个）
-    2. 关键词用 ; ， 、 | 或 AND 分隔 → 多关键词「同时命中」
-    3. 其他 → 普通关键词检索"""
+_C: httpx.AsyncClient | None = None
+
+
+def client() -> httpx.AsyncClient:
+    """全局复用的 HTTP 客户端：保持连接，省掉每次检索重新握手 TLS 的时间。"""
+    global _C
+    if _C is None or _C.is_closed:
+        _C = httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": UA}, follow_redirects=True,
+                               limits=httpx.Limits(max_connections=100, max_keepalive_connections=40, keepalive_expiry=90))
+    return _C
+
+
+@app.on_event("shutdown")
+async def _close_client():
+    if _C is not None:
+        await _C.aclose()
+
+
+SEARCH_TTL = int(os.getenv("SEARCH_CACHE_TTL", "900"))   # 同样的检索 15 分钟内直接用缓存
+_SEARCH_CACHE: dict[tuple, tuple[float, dict]] = {}
+_SRC_FAIL: dict[str, float] = {}   # 数据源最近一次失败 / 超时的时间
+
+
+def _src_timeout(s: str) -> float:
+    """最近 5 分钟内失败过的数据源只等 6 秒，避免每次都被它拖住。"""
+    return min(SOURCE_TIMEOUT, 6.0) if time.time() - _SRC_FAIL.get(s, 0) < 300 else SOURCE_TIMEOUT
+
+
+def _plan(q: str, sources: str):
     chosen = [s for s in sources.split(",") if s in SOURCES]
     dois, terms = parse_query(q)
     mode = "doi" if dois and not terms else ("multi" if len(terms) > 1 else "keyword")
     if dois and terms:
         mode = "doi+keyword"
-    async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": UA}, follow_redirects=True) as c:
-        async def run(s):
-            out = []
-            if dois:
-                out += await doi_lookup(c, s, dois)
-            if terms:
-                out += await SOURCES[s](c, and_query(s, terms), n)
-            return out
-        res = await asyncio.gather(*(asyncio.wait_for(run(s), SOURCE_TIMEOUT) for s in chosen), return_exceptions=True)
-    status, flat = {}, []
-    for s, r in zip(chosen, res):
-        if isinstance(r, Exception):
-            status[s] = "超时" if isinstance(r, (asyncio.TimeoutError, TimeoutError)) else f"失败: {type(r).__name__} {str(r)[:120]}"
-        else:
-            status[s] = len(r)
-            flat.extend(r)
+    return chosen, dois, terms, mode
+
+
+def _assemble(q, mode, dois, terms, status, flat, pending=()) -> dict:
     if mode == "doi":
         # 只保留 DOI 完全一致的记录，按输入顺序排列
         flat = [r for r in flat if r["doi"] in dois]
-    results = merge(flat)
+    results = merge([dict(r) for r in flat])
     if dois:
         order = {d: i for i, d in enumerate(dois)}
         results.sort(key=lambda r: order.get(r["doi"], len(order)))
@@ -502,8 +513,86 @@ async def search(q: str = Query(..., min_length=2), sources: str = "openalex,cro
         results = exact + rest
     found = {r["doi"] for r in results}
     return {"query": q, "mode": mode, "dois": dois, "terms": terms,
-            "missing_dois": [d for d in dois if d not in found],
-            "status": status, "results": results}
+            "missing_dois": [d for d in dois if d not in found] if not pending else [],
+            "status": status, "pending": list(pending), "partial": bool(pending), "results": results}
+
+
+async def _search_iter(q: str, sources: str, n: int):
+    """逐个数据源返回：每完成一个就产出一次合并后的结果快照，最后一次 partial=False。"""
+    chosen, dois, terms, mode = _plan(q, sources)
+    key = (q.strip(), tuple(sorted(chosen)), n)
+    if (hit := _SEARCH_CACHE.get(key)) and time.time() < hit[0]:
+        yield {**hit[1], "cached": True}
+        return
+    c = client()
+
+    async def run(s):
+        out = []
+        if dois:
+            out += await doi_lookup(c, s, dois)
+        if terms:
+            out += await SOURCES[s](c, and_query(s, terms), n)
+        return out
+
+    async def named(s):
+        try:
+            return s, await asyncio.wait_for(run(s), _src_timeout(s))
+        except Exception as e:
+            return s, e
+
+    status: dict = {s: "检索中" for s in chosen}
+    flat: list[dict] = []
+    pending = set(chosen)
+    yield _assemble(q, mode, dois, terms, dict(status), flat, pending)
+    tasks = [asyncio.create_task(named(s)) for s in chosen]
+    try:
+        for fut in asyncio.as_completed(tasks):
+            s, r = await fut
+            pending.discard(s)
+            if isinstance(r, Exception):
+                _SRC_FAIL[s] = time.time()
+                status[s] = "超时" if isinstance(r, (asyncio.TimeoutError, TimeoutError)) else f"失败: {type(r).__name__} {str(r)[:120]}"
+            else:
+                _SRC_FAIL.pop(s, None)
+                status[s] = len(r)
+                flat.extend(r)
+            snap = _assemble(q, mode, dois, terms, dict(status), flat, sorted(pending))
+            if not pending:
+                # 全部成功缓存 15 分钟；有数据源出错只缓存 90 秒，稍后再试
+                ok = all(isinstance(v, int) for v in status.values())
+                _SEARCH_CACHE[key] = (time.time() + (SEARCH_TTL if ok else min(SEARCH_TTL, 90)), snap)
+                while len(_SEARCH_CACHE) > 300:
+                    _SEARCH_CACHE.pop(next(iter(_SEARCH_CACHE)))
+            yield snap
+    finally:
+        for t in tasks:
+            t.cancel()
+
+
+SEARCH_HELP = """三种检索方式自动识别：
+    1. 输入里有 DOI → 按 DOI 精确查找（可一次粘贴多个）
+    2. 关键词用 ; ， 、 | 或 AND 分隔 → 多关键词「同时命中」
+    3. 其他 → 普通关键词检索"""
+DEFAULT_SOURCES = "openalex,crossref,pubmed,europepmc,doaj,ctgov"
+
+
+@app.get("/api/search", description=SEARCH_HELP)
+async def search(q: str = Query(..., min_length=2), sources: str = DEFAULT_SOURCES,
+                 n: int = Query(15, ge=1, le=50)):
+    last = None
+    async for snap in _search_iter(q, sources, n):
+        last = snap
+    return last
+
+
+@app.get("/api/search/stream", description="同 /api/search，但以 Server-Sent Events 逐个数据源推送结果快照。")
+async def search_stream(q: str = Query(..., min_length=2), sources: str = DEFAULT_SOURCES,
+                        n: int = Query(15, ge=1, le=50)):
+    async def gen():
+        async for snap in _search_iter(q, sources, n):
+            yield "data: " + json.dumps(snap, ensure_ascii=False) + "\n\n"
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
 
 async def find_oa(c: httpx.AsyncClient, doi: str, on_cand=None) -> list[dict]:
@@ -588,8 +677,16 @@ async def find_oa(c: httpx.AsyncClient, doi: str, on_cand=None) -> list[dict]:
                 if w.get("downloadUrl") and norm_doi(w.get("doi")) == doi:
                     add(w["downloadUrl"], "CORE (机构仓储)")
 
-    await asyncio.gather(*(asyncio.wait_for(f(), SOURCE_TIMEOUT)
-                           for f in (unpaywall, openalex, idconv, europepmc, doaj, core)), return_exceptions=True)
+    async def guard(f):  # 每个来源最多等 8 秒；最近失败过的只等 4 秒
+        key = "oa:" + f.__name__
+        try:
+            await asyncio.wait_for(f(), 4.0 if time.time() - _SRC_FAIL.get(key, 0) < 300 else 8.0)
+            _SRC_FAIL.pop(key, None)
+        except Exception:
+            _SRC_FAIL[key] = time.time()
+            raise
+    await asyncio.gather(*(guard(f) for f in (unpaywall, openalex, idconv, europepmc, doaj, core)),
+                         return_exceptions=True)
     cands.sort(key=lambda x: (not x["url"].startswith("pmc-s3:"), "网页" in x["via"]))
     _OA_CACHE[doi] = (time.time(), cands)
     if len(_OA_CACHE) > 2000:
@@ -651,18 +748,23 @@ async def fulltext(doi: str):
     doi = norm_doi(doi)
     if not doi:
         raise HTTPException(400, "需要 DOI")
-    async with httpx.AsyncClient(timeout=TIMEOUT, headers={"User-Agent": UA}, follow_redirects=True) as c:
-        oa, publisher = await asyncio.gather(find_oa(c, doi), resolve_publisher(c, doi))
+    c = client()
+    async def pub():
+        try:
+            return await asyncio.wait_for(resolve_publisher(c, doi), 8.0)
+        except Exception:
+            return None
+    oa, publisher = await asyncio.gather(find_oa(c, doi), pub())
 
-        async def show(x):  # 开放数据集条目换成可直接在浏览器打开的地址
-            if not x["url"].startswith("pmc-s3:"):
-                return x
-            try:
-                u = await asyncio.wait_for(_pmc_s3_url(c, x["url"][7:]), SOURCE_TIMEOUT)
-            except Exception:
-                u = None
-            return {**x, "url": u} if u else None
-        oa = [x for x in await asyncio.gather(*(show(x) for x in oa)) if x]
+    async def show(x):  # 开放数据集条目换成可直接在浏览器打开的地址
+        if not x["url"].startswith("pmc-s3:"):
+            return x
+        try:
+            u = await asyncio.wait_for(_pmc_s3_url(c, x["url"][7:]), SOURCE_TIMEOUT)
+        except Exception:
+            u = None
+        return {**x, "url": u} if u else None
+    oa = [x for x in await asyncio.gather(*(show(x) for x in oa)) if x]
     return {
         "doi": doi,
         "oa": oa,
