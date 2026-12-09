@@ -22,7 +22,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import html
+from dataclasses import dataclass
 import json
+import math
 import time
 import os
 import re
@@ -119,8 +121,39 @@ def rec(**kw) -> dict:
 
 
 # ---------------------------------------------------------------- sources
-async def src_openalex(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
-    return await _openalex(c, {"search": q, "per-page": n})
+@dataclass(frozen=True)
+class Opt:
+    """交给各数据源的检索条件：年份范围、排序、页码（从 1 开始）。"""
+    y1: int | None = None
+    y2: int | None = None
+    sort: str = "rel"          # rel 综合 / year 最新发表 / cited 被引最多
+    page: int = 1
+
+    def off(self, n: int) -> int:
+        return (self.page - 1) * n
+
+
+NOOPT = Opt()
+
+
+async def src_openalex(c: httpx.AsyncClient, q: str, n: int, o: Opt = NOOPT) -> list[dict]:
+    p = {"per-page": n, "page": o.page}
+    f = []
+    if o.sort == "rel":
+        p["search"] = q
+    else:   # 按时间 / 被引排序时只在标题和摘要里找，避免全文里顺带提到的文献排到前面
+        f.append(f"title_and_abstract.search:{q.replace(',', ' ')}")
+    if o.y1:
+        f.append(f"from_publication_date:{o.y1}-01-01")
+    if o.y2:
+        f.append(f"to_publication_date:{o.y2}-12-31")
+    if f:
+        p["filter"] = ",".join(f)
+    if o.sort == "year":
+        p["sort"] = "publication_date:desc"
+    elif o.sort == "cited":
+        p["sort"] = "cited_by_count:desc"
+    return await _openalex(c, p)
 
 
 async def _openalex(c: httpx.AsyncClient, params: dict) -> list[dict]:
@@ -157,18 +190,29 @@ async def _openalex(c: httpx.AsyncClient, params: dict) -> list[dict]:
     return out
 
 
-async def src_crossref(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
-    params = {"query": q, "rows": n,
+async def src_crossref(c: httpx.AsyncClient, q: str, n: int, o: Opt = NOOPT) -> list[dict]:
+    params = {"query": q, "rows": n, "offset": o.off(n),
               "select": "DOI,title,author,issued,container-title,abstract,is-referenced-by-count,URL"}
+    f = ([f"from-pub-date:{o.y1}"] if o.y1 else []) + ([f"until-pub-date:{o.y2}-12-31"] if o.y2 else [])
+    if f:
+        params["filter"] = ",".join(f)
+    # 不把排序交给 Crossref：它的 query 是「任一词命中」，按时间 / 被引排会全是无关记录。仍按相关度取，合并后再排
     if CONTACT_EMAIL:
         params["mailto"] = CONTACT_EMAIL
     r = await c.get("https://api.crossref.org/works", params=params)
     r.raise_for_status()
-    return [_crossref_item(it) for it in r.json()["message"]["items"]]
+    out = [_crossref_item(it) for it in r.json()["message"]["items"]]
+    if o.sort != "rel":
+        # Crossref 的 query 是「任一词命中」，按时间 / 被引排序时会混进大量无关记录：要求标题或摘要含全部检索词
+        ws = _stems([q])
+        out = [x for x in out if all(w in f"{x['title']} {x['abstract']}".lower() for w in ws)]
+    return out
 
 
 def _crossref_item(it: dict) -> dict:
     parts = (it.get("issued") or {}).get("date-parts") or [[None]]
+    if parts[0][0] and parts[0][0] > time.localtime().tm_year + 1:   # 元数据里偶有 2115 之类的错误年份
+        parts = [[None]]
     return rec(
         title=(it.get("title") or [""])[0],
         authors=[f"{a.get('given', '')} {a.get('family', '')}".strip() for a in (it.get("author") or [])[:8]],
@@ -178,9 +222,13 @@ def _crossref_item(it: dict) -> dict:
     )
 
 
-async def src_pubmed(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+async def src_pubmed(c: httpx.AsyncClient, q: str, n: int, o: Opt = NOOPT) -> list[dict]:
     eu = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
-    r = await c.get(f"{eu}/esearch.fcgi", params={"db": "pubmed", "term": q, "retmax": n, "retmode": "json"})
+    p = {"db": "pubmed", "term": q, "retmax": n, "retstart": o.off(n), "retmode": "json",
+         "sort": "pub_date" if o.sort == "year" else "relevance"}   # PubMed 不支持按被引排序
+    if o.y1 or o.y2:
+        p.update(datetype="pdat", mindate=str(o.y1 or 1800), maxdate=str(o.y2 or 3000))
+    r = await c.get(f"{eu}/esearch.fcgi", params=p)
     r.raise_for_status()
     ids = r.json()["esearchresult"]["idlist"]
     if not ids:
@@ -202,12 +250,16 @@ async def src_pubmed(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
     return out
 
 
-async def src_europepmc(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
-    r = await c.get("https://www.ebi.ac.uk/europepmc/webservices/rest/search",
-                    params={"query": q, "format": "json", "pageSize": n, "resultType": "core"})
+async def src_europepmc(c: httpx.AsyncClient, q: str, n: int, o: Opt = NOOPT) -> list[dict]:
+    if o.y1 or o.y2:
+        q = f"({q}) AND PUB_YEAR:[{o.y1 or 1800} TO {o.y2 or 3000}]"
+    p = {"query": q, "format": "json", "pageSize": min(n * o.page, 1000), "resultType": "core"}
+    if o.sort in ("year", "cited"):
+        p["sort"] = "P_PDATE_D desc" if o.sort == "year" else "CITED desc"
+    r = await c.get("https://www.ebi.ac.uk/europepmc/webservices/rest/search", params=p)
     r.raise_for_status()
     out = []
-    for d in r.json().get("resultList", {}).get("result", []):
+    for d in r.json().get("resultList", {}).get("result", [])[o.off(n):]:
         pdfs = [u["url"] for u in (d.get("fullTextUrlList") or {}).get("fullTextUrl", [])
                 if u.get("documentStyle") == "pdf" and u.get("availabilityCode") in ("OA", "F")]
         pmcid = d.get("pmcid")
@@ -225,9 +277,14 @@ async def src_europepmc(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
     return out
 
 
-async def src_arxiv(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
-    r = await c.get("https://export.arxiv.org/api/query",
-                    params={"search_query": f"all:{q}", "max_results": n})
+async def src_arxiv(c: httpx.AsyncClient, q: str, n: int, o: Opt = NOOPT) -> list[dict]:
+    sq = q if q.startswith("all:") or " AND all:" in q else f"all:{q}"
+    if o.y1 or o.y2:
+        sq = f"({sq}) AND submittedDate:[{o.y1 or 1990}01010000 TO {o.y2 or 2999}12312359]"
+    p = {"search_query": sq, "max_results": n, "start": o.off(n)}
+    if o.sort == "year":
+        p.update(sortBy="submittedDate", sortOrder="descending")
+    r = await c.get("https://export.arxiv.org/api/query", params=p)
     r.raise_for_status()
     ns = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
     out = []
@@ -245,11 +302,12 @@ async def src_arxiv(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
     return out
 
 
-async def src_s2(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+async def src_s2(c: httpx.AsyncClient, q: str, n: int, o: Opt = NOOPT) -> list[dict]:
     headers = {"x-api-key": S2_API_KEY} if S2_API_KEY else {}
-    r = await c.get("https://api.semanticscholar.org/graph/v1/paper/search", headers=headers,
-                    params={"query": q, "limit": n,
-                            "fields": "title,authors,year,venue,externalIds,openAccessPdf,abstract,citationCount"})
+    p = {"query": q, "limit": n, "offset": o.off(n), "fields": S2_FIELDS}
+    if o.y1 or o.y2:
+        p["year"] = f"{o.y1 or ''}-{o.y2 or ''}"
+    r = await c.get("https://api.semanticscholar.org/graph/v1/paper/search", headers=headers, params=p)
     r.raise_for_status()
     return [_s2_paper(p) for p in r.json().get("data", [])]
 
@@ -269,11 +327,16 @@ def _s2_paper(p: dict) -> dict:
     )
 
 
-async def src_doaj(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+async def src_doaj(c: httpx.AsyncClient, q: str, n: int, o: Opt = NOOPT) -> list[dict]:
     """DOAJ：只收录开放获取期刊，结果都能免费阅读。"""
     d = norm_doi(q) if re.match(r"^\s*(https?://(dx\.)?doi\.org/|doi:)?10\.\d{4,}/", q, re.I) else None
     query = f'doi:"{d}"' if d else q
-    r = await c.get(f"https://doaj.org/api/search/articles/{quote(query, safe='')}", params={"pageSize": n})
+    if not d and (o.y1 or o.y2):
+        query = f"({query}) AND bibjson.year:[{o.y1 or 1800} TO {o.y2 or time.localtime().tm_year + 1}]"
+    p = {"pageSize": n, "page": o.page}
+    if o.sort == "year":
+        p["sort"] = "created_date:desc"   # DOAJ 不能按 bibjson.year 排序，用收录时间近似
+    r = await c.get(f"https://doaj.org/api/search/articles/{quote(query, safe='')}", params=p)
     r.raise_for_status()
     out = []
     for it in r.json().get("results", []):
@@ -298,9 +361,16 @@ def _core_headers() -> dict:
     return {"Authorization": f"Bearer {CORE_API_KEY}"}
 
 
-async def src_core(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+async def src_core(c: httpx.AsyncClient, q: str, n: int, o: Opt = NOOPT) -> list[dict]:
     """CORE：全球机构仓储里的开放全文（作者自存稿、学位论文等）。"""
-    r = await c.get("https://api.core.ac.uk/v3/search/works/", headers=_core_headers(), params={"q": q, "limit": n})
+    if o.y1:
+        q = f"({q}) AND yearPublished>={o.y1}"
+    if o.y2:
+        q = f"({q}) AND yearPublished<={o.y2}"
+    p = {"q": q, "limit": n, "offset": o.off(n)}
+    if o.sort == "year":
+        p["sort"] = "recency"
+    r = await c.get("https://api.core.ac.uk/v3/search/works/", headers=_core_headers(), params=p)
     r.raise_for_status()
     out = []
     for w in r.json().get("results", []):
@@ -322,15 +392,19 @@ _CT_STATUS = {"RECRUITING": "招募中", "NOT_YET_RECRUITING": "尚未招募", "
 _CT_TYPE = {"INTERVENTIONAL": "干预性研究", "OBSERVATIONAL": "观察性研究", "EXPANDED_ACCESS": "扩大使用"}
 
 
-async def src_ctgov(c: httpx.AsyncClient, q: str, n: int) -> list[dict]:
+async def src_ctgov(c: httpx.AsyncClient, q: str, n: int, o: Opt = NOOPT) -> list[dict]:
     """ClinicalTrials.gov：临床试验注册记录（不是论文，没有 DOI）。"""
-    r = await c.get("https://clinicaltrials.gov/api/v2/studies", params={
-        "query.term": q, "pageSize": n,
-        "fields": "NCTId,BriefTitle,OfficialTitle,OverallStatus,StartDate,Phase,StudyType,"
-                  "LeadSponsorName,BriefSummary,Condition,HasResults,EnrollmentCount"})
+    p = {"query.term": q, "pageSize": min(n * o.page, 1000),
+         "fields": "NCTId,BriefTitle,OfficialTitle,OverallStatus,StartDate,Phase,StudyType,"
+                   "LeadSponsorName,BriefSummary,Condition,HasResults,EnrollmentCount"}
+    if o.y1 or o.y2:
+        p["filter.advanced"] = f"AREA[StartDate]RANGE[{o.y1 or 1900}-01-01,{o.y2 or 2999}-12-31]"
+    if o.sort == "year":
+        p["sort"] = "StartDate:desc"
+    r = await c.get("https://clinicaltrials.gov/api/v2/studies", params=p)
     r.raise_for_status()
     out = []
-    for st in r.json().get("studies", []):
+    for st in r.json().get("studies", [])[o.off(n):]:
         p = st.get("protocolSection") or {}
         idm, sm = p.get("identificationModule") or {}, p.get("statusModule") or {}
         dm = p.get("designModule") or {}
@@ -422,6 +496,120 @@ async def doi_lookup(c: httpx.AsyncClient, src: str, dois: list[str]) -> list[di
     return []
 
 
+# ---------------------------------------------------------------- 中文检索词 → 英文
+HAS_ZH = re.compile(r"[一-鿿]")
+ZH_STOP = ("的", "与", "和", "及", "及其", "对", "在", "中", "之", "或", "等", "研究", "分析", "探讨", "影响",
+           "关系", "应用", "效果", "观察", "进展", "现状", "相关", "基于", "方面", "情况", "作用", "因素")
+
+
+def _load_glossary() -> dict[str, str]:
+    g = {}
+    f = ROOT / "glossary_zh_en.tsv"
+    if f.exists():
+        for line in f.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.startswith("#") and "\t" in line:
+                zh, en = line.split("\t", 1)
+                g[zh.strip().lower()] = en.strip()
+    return g
+
+
+GLOSSARY = _load_glossary()
+_GL_MAX = max(map(len, GLOSSARY), default=1)
+
+
+def _segment(t: str) -> list[tuple[str, str]]:
+    """动态规划切词：让词表覆盖的字数最多（同样多时词数最少）。返回 [(片段, 类型)]，类型 g=词表 s=虚词 w=英文数字 x=不认识。"""
+    n = len(t)
+    best: list[tuple[int, int, list] | None] = [None] * (n + 1)
+    best[0] = (0, 0, [])
+    for i in range(n):
+        if best[i] is None:
+            continue
+        cov, cnt, segs = best[i]
+        cands = [(t[i:j], "g") for j in range(i + 1, min(n, i + _GL_MAX) + 1) if t[i:j] in GLOSSARY]
+        cands += [(w, "s") for w in ZH_STOP if t.startswith(w, i)]
+        if m := re.match(r"[0-9a-z\-+.']+", t[i:]):
+            cands.append((m.group(), "w"))
+        cands.append((t[i], "x"))
+        for seg, kind in cands:
+            j = i + len(seg)
+            score = (cov + (len(seg) if kind in "gsw" else 0), -(cnt + 1))
+            if best[j] is None or score > (best[j][0], -best[j][1]):
+                best[j] = (score[0], cnt + 1, segs + [(seg, kind)])
+    return best[n][2]
+
+
+def zh_to_en(term: str) -> tuple[str, list[list[str]], list[str]]:
+    """按词表把中文译成英文；返回（英文、对照、没译出来的部分）。英文、数字原样保留。"""
+    out, pairs, miss = [], [], []
+    for tok in term.split():
+        pos, junk = 0, ""
+        for seg, kind in _segment(tok.lower()):
+            orig = tok[pos:pos + len(seg)]
+            pos += len(seg)
+            if kind == "x":
+                junk += orig
+                continue
+            if junk:
+                miss.append(junk); junk = ""
+            if kind == "g":
+                out.append(GLOSSARY[seg]); pairs.append([orig, GLOSSARY[seg]])
+            elif kind == "w":
+                out.append(orig)
+        if junk:
+            miss.append(junk)
+    return " ".join(dict.fromkeys(out)), pairs, miss
+
+
+def translate_terms(terms: list[str]) -> dict | None:
+    if not any(HAS_ZH.search(t) for t in terms):
+        return None
+    en, pairs, miss = [], [], []
+    for t in terms:
+        e, p, m = zh_to_en(t)
+        en.append(e); pairs += p; miss += m
+    if not pairs:
+        return None
+    return {"terms": en, "pairs": pairs, "untranslated": list(dict.fromkeys(miss))}
+
+
+# ---------------------------------------------------------------- 相关性打分
+_STOPW = {"the", "and", "for", "with", "from", "into", "after", "before", "of", "in", "on", "to", "a", "an",
+          "or", "by", "at", "as", "is", "are", "vs", "versus"}
+
+
+def _stems(texts: list[str]) -> list[str]:
+    ws = []
+    for t in texts:
+        for w in re.findall(r"[0-9a-z]+|[一-鿿]+", t.lower()):
+            if w in _STOPW or (w.isascii() and len(w) < 3):
+                continue
+            ws.append(w[:max(5, int(len(w) * 0.75))] if w.isascii() and len(w) > 6 else w)
+    return list(dict.fromkeys(ws))
+
+
+def relevance(r: dict, words: list[str], phrases: list[str], now: int) -> float:
+    """标题 / 摘要与检索词的匹配程度为主，兼顾多源命中、各源自身排名、年均被引和发表年份。"""
+    title = (r.get("title") or "").lower()
+    text = title + " " + (r.get("abstract") or "").lower()
+    s = 0.0
+    if words:
+        s += 3.0 * sum(w in title for w in words) / len(words)
+        s += 1.0 * sum(w in text for w in words) / len(words)
+    if any(" " in p and p in title for p in phrases):
+        s += 0.6
+    s += 0.8 * math.log2(max(1, len(r.get("sources") or [])))
+    s += 1.2 / (1 + r.get("_rank", 30) / 5)
+    y = r.get("year")
+    age = max(1, now - y + 1) if y else 10
+    s += 0.3 * math.log1p((r.get("cited_by") or 0) / age)
+    if y:
+        s += 0.6 * max(0.0, 1 - (now - y) / 12)
+    if r.get("oa_pdfs"):
+        s += 0.15
+    return round(s, 3)
+
+
 def merge(results: list[dict]) -> list[dict]:
     """按 DOI（或标题）去重合并，保留信息最全的字段。"""
     merged: dict[str, dict] = {}
@@ -451,6 +639,7 @@ def merge(results: list[dict]) -> list[dict]:
         if len(r["authors"]) > len(m["authors"]):
             m["authors"] = r["authors"]
         m["cited_by"] = max(filter(None, [m.get("cited_by"), r.get("cited_by")]), default=None)
+        m["_rank"] = min(m.get("_rank", 99), r.get("_rank", 99))
         m["oa_pdfs"] = list(dict.fromkeys(m["oa_pdfs"] + r["oa_pdfs"]))
         m["sources"] = list(dict.fromkeys(m["sources"] + r["sources"]))
     out = list(merged.values())
@@ -488,50 +677,80 @@ def _src_timeout(s: str) -> float:
     return min(SOURCE_TIMEOUT, 6.0) if time.time() - _SRC_FAIL.get(s, 0) < 300 else SOURCE_TIMEOUT
 
 
-def _plan(q: str, sources: str):
-    chosen = [s for s in sources.split(",") if s in SOURCES]
+def _plan(q: str, sources: str, xl: bool = True):
+    chosen = [s for s in sources.split(",") if s in SOURCES and (s != "core" or CORE_API_KEY)]
     dois, terms = parse_query(q)
     mode = "doi" if dois and not terms else ("multi" if len(terms) > 1 else "keyword")
     if dois and terms:
         mode = "doi+keyword"
-    return chosen, dois, terms, mode
+    tr = translate_terms(terms) if xl else None
+    return chosen, dois, terms, mode, tr
 
 
-def _assemble(q, mode, dois, terms, status, flat, pending=()) -> dict:
+def _assemble(q, mode, dois, terms, tr, o: Opt, n, status, flat, pending=()) -> dict:
     if mode == "doi":
         # 只保留 DOI 完全一致的记录，按输入顺序排列
         flat = [r for r in flat if r["doi"] in dois]
+    if (o.y1 or o.y2) and mode != "doi":   # 各源对「年份」的理解略有不同，统一再筛一次；输入的 DOI 不受年份限制
+        flat = [r for r in flat if not r.get("year") or r.get("kind") == "trial" or r.get("doi") in dois
+                or ((o.y1 or 0) <= r["year"] <= (o.y2 or 9999))]
     results = merge([dict(r) for r in flat])
+    en = tr["terms"] if tr else []
+    words = _stems(terms + en)
+    now = time.localtime().tm_year
+    for r in results:
+        r["score"] = relevance(r, words, [t.lower() for t in terms + en], now)
+        r.pop("_rank", None)
+        if len(terms) > 1:  # 每组关键词：中文原词或英文译词命中其一即可
+            r["hits"] = sum(term_hits(r, [t]) or (i < len(en) and bool(en[i]) and term_hits(r, [en[i]]))
+                            for i, t in enumerate(terms))
+    if o.sort == "year":
+        results.sort(key=lambda r: (r.get("year") or 0, r["score"]), reverse=True)
+    elif o.sort == "cited":
+        results.sort(key=lambda r: (r.get("cited_by") or -1, r["score"]), reverse=True)
+    else:
+        results.sort(key=lambda r: (r.get("hits", 0), r["score"]), reverse=True)
     if dois:
         order = {d: i for i, d in enumerate(dois)}
-        results.sort(key=lambda r: order.get(r["doi"], len(order)))
-    if len(terms) > 1:
-        for r in results:
-            r["hits"] = term_hits(r, terms)
-        exact = [r for r in results if r.get("doi") in dois]
-        rest = sorted((r for r in results if r.get("doi") not in dois), key=lambda r: -r["hits"])  # 稳定排序
-        results = exact + rest
+        results.sort(key=lambda r: order.get(r["doi"], len(order)))   # 稳定排序：输入的 DOI 在最前
     found = {r["doi"] for r in results}
-    return {"query": q, "mode": mode, "dois": dois, "terms": terms,
+    return {"query": q, "mode": mode, "dois": dois, "terms": terms, "translated": tr,
             "missing_dois": [d for d in dois if d not in found] if not pending else [],
+            "sort": o.sort, "y1": o.y1, "y2": o.y2, "page": o.page, "n": n,
+            "more": mode != "doi" and any(isinstance(v, int) and v >= n for v in status.values()),
             "status": status, "pending": list(pending), "partial": bool(pending), "results": results}
 
 
-async def _search_iter(q: str, sources: str, n: int):
+ZH_SOURCES = ("openalex", "crossref")   # 这两个库收录中文文献，中文原词也查一遍
+
+
+async def _search_iter(q: str, sources: str, n: int, o: Opt = NOOPT, xl: bool = True):
     """逐个数据源返回：每完成一个就产出一次合并后的结果快照，最后一次 partial=False。"""
-    chosen, dois, terms, mode = _plan(q, sources)
-    key = (q.strip(), tuple(sorted(chosen)), n)
+    chosen, dois, terms, mode, tr = _plan(q, sources, xl)
+    key = (q.strip(), tuple(sorted(chosen)), n, o, xl)
     if (hit := _SEARCH_CACHE.get(key)) and time.time() < hit[0]:
         yield {**hit[1], "cached": True}
         return
     c = client()
+    en = [t for t in (tr["terms"] if tr else []) if t]
 
     async def run(s):
         out = []
-        if dois:
+        if dois and o.page == 1:
             out += await doi_lookup(c, s, dois)
-        if terms:
-            out += await SOURCES[s](c, and_query(s, terms), n)
+        qs = []
+        if en:
+            qs.append(and_query(s, en))
+            if s in ZH_SOURCES:
+                qs.append(and_query(s, terms))
+        elif terms:
+            qs.append(and_query(s, terms))
+        if s == "crossref":   # Crossref 公共接口限并发，依次查询
+            parts = [await SOURCES[s](c, x, n, o) for x in qs]
+        else:
+            parts = await asyncio.gather(*(SOURCES[s](c, x, n, o) for x in qs))
+        for part in parts:
+            out += [{**r, "_rank": i} for i, r in enumerate(part)]
         return out
 
     async def named(s):
@@ -543,7 +762,7 @@ async def _search_iter(q: str, sources: str, n: int):
     status: dict = {s: "检索中" for s in chosen}
     flat: list[dict] = []
     pending = set(chosen)
-    yield _assemble(q, mode, dois, terms, dict(status), flat, pending)
+    yield _assemble(q, mode, dois, terms, tr, o, n, dict(status), flat, pending)
     tasks = [asyncio.create_task(named(s)) for s in chosen]
     try:
         for fut in asyncio.as_completed(tasks):
@@ -556,7 +775,7 @@ async def _search_iter(q: str, sources: str, n: int):
                 _SRC_FAIL.pop(s, None)
                 status[s] = len(r)
                 flat.extend(r)
-            snap = _assemble(q, mode, dois, terms, dict(status), flat, sorted(pending))
+            snap = _assemble(q, mode, dois, terms, tr, o, n, dict(status), flat, sorted(pending))
             if not pending:
                 # 全部成功缓存 15 分钟；有数据源出错只缓存 90 秒，稍后再试
                 ok = all(isinstance(v, int) for v in status.values())
@@ -573,26 +792,96 @@ SEARCH_HELP = """三种检索方式自动识别：
     1. 输入里有 DOI → 按 DOI 精确查找（可一次粘贴多个）
     2. 关键词用 ; ， 、 | 或 AND 分隔 → 多关键词「同时命中」
     3. 其他 → 普通关键词检索"""
-DEFAULT_SOURCES = "openalex,crossref,pubmed,europepmc,doaj,ctgov"
+DEFAULT_SOURCES = "openalex,crossref,pubmed,doaj,ctgov"   # Europe PMC 常常很慢，默认不查（与 PubMed 大量重叠）
+
+
+def _opt(y1, y2, sort, page) -> Opt:
+    if y1 and y2 and y1 > y2:
+        y1, y2 = y2, y1
+    return Opt(y1=y1, y2=y2, sort=sort if sort in ("rel", "year", "cited") else "rel", page=page)
+
+
+SEARCH_ARGS = dict(
+    y1=Query(None, ge=1800, le=2100, description="起始年"), y2=Query(None, ge=1800, le=2100, description="截止年"),
+    sort=Query("rel", description="rel 综合 / year 最新发表 / cited 被引最多"),
+    page=Query(1, ge=1, le=20, description="页码；每页每个数据源 n 条"),
+    xl=Query(True, description="中文检索词是否同时译成英文检索"))
 
 
 @app.get("/api/search", description=SEARCH_HELP)
 async def search(q: str = Query(..., min_length=2), sources: str = DEFAULT_SOURCES,
-                 n: int = Query(15, ge=1, le=50)):
+                 n: int = Query(15, ge=1, le=50), y1: int | None = SEARCH_ARGS["y1"],
+                 y2: int | None = SEARCH_ARGS["y2"], sort: str = SEARCH_ARGS["sort"],
+                 page: int = SEARCH_ARGS["page"], xl: bool = SEARCH_ARGS["xl"]):
     last = None
-    async for snap in _search_iter(q, sources, n):
+    async for snap in _search_iter(q, sources, n, _opt(y1, y2, sort, page), xl):
         last = snap
     return last
 
 
 @app.get("/api/search/stream", description="同 /api/search，但以 Server-Sent Events 逐个数据源推送结果快照。")
 async def search_stream(q: str = Query(..., min_length=2), sources: str = DEFAULT_SOURCES,
-                        n: int = Query(15, ge=1, le=50)):
+                        n: int = Query(15, ge=1, le=50), y1: int | None = SEARCH_ARGS["y1"],
+                        y2: int | None = SEARCH_ARGS["y2"], sort: str = SEARCH_ARGS["sort"],
+                        page: int = SEARCH_ARGS["page"], xl: bool = SEARCH_ARGS["xl"]):
+    o = _opt(y1, y2, sort, page)
+
     async def gen():
-        async for snap in _search_iter(q, sources, n):
+        async for snap in _search_iter(q, sources, n, o, xl):
             yield "data: " + json.dumps(snap, ensure_ascii=False) + "\n\n"
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+
+_REL_CACHE: dict[str, tuple[float, dict]] = {}
+REL_SELECT = "id,doi,title,publication_year,primary_location,authorships,cited_by_count,ids,open_access"
+
+
+@app.get("/api/related", description="相关文献（OpenAlex）：被哪些文献引用、参考文献、相似文献")
+async def related(doi: str):
+    doi = norm_doi(doi)
+    if not doi:
+        raise HTTPException(400, "需要 DOI")
+    if (hit := _REL_CACHE.get(doi)) and time.time() - hit[0] < 3600:
+        return hit[1]
+    c = client()
+    p = {"select": "id,referenced_works,related_works,cited_by_count,referenced_works_count"}
+    if CONTACT_EMAIL:
+        p["mailto"] = CONTACT_EMAIL
+    if OPENALEX_API_KEY:
+        p["api_key"] = OPENALEX_API_KEY
+    r = await c.get(f"https://api.openalex.org/works/doi:{quote(doi, safe='/')}", params=p)
+    if r.status_code == 404:
+        return {"found": False}
+    r.raise_for_status()
+    w = r.json()
+    wid = w["id"].rsplit("/", 1)[-1]
+
+    async def by_ids(ids):
+        ids = [i.rsplit("/", 1)[-1] for i in ids][:50]
+        if not ids:
+            return []
+        return await _openalex(c, {"filter": "openalex_id:" + "|".join(ids), "per-page": 50, "select": REL_SELECT})
+
+    async def safe(coro):
+        try:
+            return await asyncio.wait_for(coro, 12)
+        except Exception:
+            return []
+
+    cited, refs, rel = await asyncio.gather(
+        safe(_openalex(c, {"filter": f"cites:{wid}", "sort": "cited_by_count:desc", "per-page": 25, "select": REL_SELECT})),
+        safe(by_ids(w.get("referenced_works") or [])),
+        safe(by_ids((w.get("related_works") or [])[:20])))
+    refs.sort(key=lambda x: x.get("cited_by") or 0, reverse=True)
+    rel.sort(key=lambda x: x.get("cited_by") or 0, reverse=True)
+    out = {"found": True, "cited_by_count": w.get("cited_by_count") or 0,
+           "references_count": w.get("referenced_works_count") or len(refs),
+           "cited_by": cited, "references": refs, "related": rel}
+    _REL_CACHE[doi] = (time.time(), out)
+    if len(_REL_CACHE) > 500:
+        _REL_CACHE.pop(next(iter(_REL_CACHE)))
+    return out
 
 
 async def find_oa(c: httpx.AsyncClient, doi: str, on_cand=None) -> list[dict]:

@@ -12,7 +12,7 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 COPY requirements.txt .
 RUN pip install -i "$PIP_INDEX_URL" -r requirements.txt
 
-COPY app.py .
+COPY app.py glossary_zh_en.tsv ./
 COPY static ./static
 
 RUN useradd -r -u 10001 app && mkdir -p /app/downloads && chown -R app /app

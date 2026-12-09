@@ -40,6 +40,18 @@ jobs:
           python3 -c "import json; ev=[json.loads(l[6:]) for l in open('s.txt') if l.startswith('data: ')]; print(len(ev), [e['pending'] for e in ev]); assert len(ev)>=2 and ev[0]['partial'] and not ev[-1]['partial'] and ev[-1]['results']"
           # 第二次命中缓存
           curl -fsSN -u usc:ci-secret "http://127.0.0.1:8000/api/search/stream?q=rhinoplasty&sources=pubmed,doaj&n=3" | grep -q '"cached": true'
+          echo "按年份排序 + 年份筛选（交给数据源）："
+          curl -fsS -u usc:ci-secret "http://127.0.0.1:8000/api/search?q=rhinoplasty&sources=pubmed,doaj&n=5&sort=year&y1=2022" \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); ys=[r['year'] for r in d['results'] if r['year']]; print(d['status'], ys); assert ys and min(ys)>=2022"
+          echo "第 2 页："
+          curl -fsS -u usc:ci-secret "http://127.0.0.1:8000/api/search?q=rhinoplasty&sources=pubmed&n=5&page=2" \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['page'], d['status']); assert d['page']==2 and d['results']"
+          echo "中文检索词译成英文："
+          curl -fsS -u usc:ci-secret -G "http://127.0.0.1:8000/api/search" --data-urlencode "q=鼻整形术后焦虑" -d sources=pubmed -d n=3 \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['translated']); assert 'rhinoplasty' in d['translated']['terms'][0]"
+          echo "相关文献（OpenAlex）："
+          curl -fsS -u usc:ci-secret "http://127.0.0.1:8000/api/related?doi=10.7759/cureus.5283" \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('found'), d.get('cited_by_count'), d.get('references_count')); assert d['found']"
 
       - name: 失败时输出日志
         if: failure()

@@ -1,0 +1,568 @@
+# 中文检索词 → 英文检索词（制表符分隔）。检索时按「最长匹配」切词翻译，可自行增补，重启服务生效。
+# 研究类型与方法
+随机对照试验	randomized controlled trial
+随机对照	randomized controlled
+系统综述	systematic review
+系统评价	systematic review
+荟萃分析	meta-analysis
+meta分析	meta-analysis
+网状meta分析	network meta-analysis
+网状荟萃分析	network meta-analysis
+队列研究	cohort study
+前瞻性	prospective
+回顾性	retrospective
+病例对照	case-control
+横断面研究	cross-sectional study
+横断面	cross-sectional
+病例报告	case report
+综述	review
+临床试验	clinical trial
+随机	randomized
+双盲	double-blind
+安慰剂	placebo
+问卷	questionnaire
+量表	scale
+调查	survey
+指南	guideline
+专家共识	expert consensus
+共识	consensus
+发病率	incidence
+患病率	prevalence
+死亡率	mortality
+危险因素	risk factors
+风险	risk
+预后	prognosis
+预后因素	prognostic factors
+诊断	diagnosis
+治疗	treatment
+疗效	efficacy
+有效性	effectiveness
+安全性	safety
+并发症	complications
+不良反应	adverse effects
+不良事件	adverse events
+副作用	side effects
+生活质量	quality of life
+满意度	satisfaction
+患者满意度	patient satisfaction
+结局	outcomes
+相关性	correlation
+影响因素	influencing factors
+机制	mechanism
+生物标志物	biomarkers
+筛查	screening
+评估	assessment
+测量	measurement
+信度	reliability
+效度	validity
+信效度	reliability and validity
+中文版	chinese version
+汉化	chinese version
+验证	validation
+流行病学	epidemiology
+公共卫生	public health
+成本效益	cost-effectiveness
+卫生经济学	health economics
+医疗费用	healthcare costs
+人工智能	artificial intelligence
+机器学习	machine learning
+深度学习	deep learning
+预测模型	prediction model
+列线图	nomogram
+孟德尔随机化	mendelian randomization
+生物信息学	bioinformatics
+单细胞测序	single-cell sequencing
+虚拟现实	virtual reality
+远程医疗	telemedicine
+3d打印	3D printing
+# 人群与场景
+儿童	children
+青少年	adolescents
+老年人	older adults
+老年	elderly
+女性	women
+男性	men
+孕妇	pregnant women
+新生儿	neonates
+大学生	college students
+医学生	medical students
+护士	nurses
+医生	physicians
+医务人员	health care workers
+患者	patients
+病人	patients
+社区	community
+医院	hospital
+重症监护	intensive care
+中国	China
+# 心理与精神
+心理	psychological
+心理学	psychology
+心理健康	mental health
+心理状态	psychological status
+心理干预	psychological intervention
+心理弹性	resilience
+心理社会	psychosocial
+焦虑	anxiety
+焦虑症	anxiety disorder
+抑郁	depression
+抑郁症	depression
+压力	stress
+应激	stress
+创伤后应激障碍	posttraumatic stress disorder
+睡眠	sleep
+睡眠质量	sleep quality
+失眠	insomnia
+自尊	self-esteem
+自我效能	self-efficacy
+身体意象	body image
+体像	body image
+体象障碍	body dysmorphic disorder
+躯体变形障碍	body dysmorphic disorder
+人格	personality
+人格障碍	personality disorder
+强迫症	obsessive-compulsive disorder
+精神分裂症	schizophrenia
+双相情感障碍	bipolar disorder
+自杀	suicide
+自伤	self-harm
+认知	cognition
+认知功能	cognitive function
+认知障碍	cognitive impairment
+认知行为疗法	cognitive behavioral therapy
+认知行为治疗	cognitive behavioral therapy
+正念	mindfulness
+孤独症	autism
+自闭症	autism
+注意缺陷多动障碍	attention deficit hyperactivity disorder
+多动症	attention deficit hyperactivity disorder
+痴呆	dementia
+阿尔茨海默病	alzheimer disease
+社会支持	social support
+职业倦怠	burnout
+倦怠	burnout
+幸福感	well-being
+情绪	emotion
+孤独感	loneliness
+成瘾	addiction
+网络成瘾	internet addiction
+吸烟	smoking
+饮酒	alcohol consumption
+病耻感	stigma
+污名	stigma
+羞耻	shame
+社交焦虑	social anxiety
+恐惧	fear
+外貌	appearance
+外貌焦虑	appearance anxiety
+社会外貌焦虑	social appearance anxiety
+生活满意度	life satisfaction
+期望	expectations
+期望值	expectations
+动机	motivation
+后悔	regret
+决策后悔	decision regret
+决策	decision making
+共同决策	shared decision making
+医患沟通	doctor-patient communication
+医患关系	doctor-patient relationship
+沟通	communication
+社交媒体	social media
+# 整形美容外科
+整形	plastic surgery
+整形外科	plastic surgery
+整形手术	plastic surgery
+美容	cosmetic
+美容外科	aesthetic surgery
+美容手术	cosmetic surgery
+医美	aesthetic medicine
+美学	aesthetics
+面部美学	facial aesthetics
+鼻部美学	nasal aesthetics
+鼻整形	rhinoplasty
+鼻整形术	rhinoplasty
+鼻成形术	rhinoplasty
+隆鼻	augmentation rhinoplasty
+二次鼻整形	revision rhinoplasty
+鼻整形修复	revision rhinoplasty
+功能性鼻整形	functional rhinoplasty
+开放式鼻整形	open rhinoplasty
+闭合式鼻整形	closed rhinoplasty
+超声骨刀	piezoelectric
+鼻骨	nasal bone
+截骨	osteotomy
+鼻中隔	nasal septum
+鼻中隔偏曲	nasal septal deviation
+鼻中隔成形术	septoplasty
+鼻中隔穿孔	nasal septal perforation
+鼻阀	nasal valve
+鼻尖	nasal tip
+鼻翼	alar
+鼻背	nasal dorsum
+驼峰鼻	dorsal hump
+鞍鼻	saddle nose
+唇腭裂	cleft lip and palate
+唇裂	cleft lip
+腭裂	cleft palate
+眼睑	eyelid
+眼睑成形术	blepharoplasty
+双眼皮	double eyelid
+重睑术	double eyelid blepharoplasty
+眼袋	lower eyelid bags
+上睑下垂	ptosis
+面部年轻化	facial rejuvenation
+除皱	rhytidectomy
+面部提升	facelift
+拉皮	facelift
+吸脂	liposuction
+抽脂	liposuction
+脂肪移植	fat grafting
+自体脂肪移植	autologous fat grafting
+隆胸	breast augmentation
+乳房假体	breast implants
+乳房再造	breast reconstruction
+乳房重建	breast reconstruction
+缩乳	breast reduction
+乳房上提	mastopexy
+腹壁整形	abdominoplasty
+注射	injection
+肉毒素	botulinum toxin
+肉毒毒素	botulinum toxin
+玻尿酸	hyaluronic acid
+透明质酸	hyaluronic acid
+填充剂	dermal fillers
+皮肤填充	dermal fillers
+激光	laser
+瘢痕	scar
+疤痕	scar
+增生性瘢痕	hypertrophic scar
+瘢痕疙瘩	keloid
+皮瓣	flap
+游离皮瓣	free flap
+植皮	skin graft
+皮肤移植	skin grafting
+伤口愈合	wound healing
+创面	wound
+慢性创面	chronic wound
+烧伤	burns
+糖尿病足	diabetic foot
+压疮	pressure ulcer
+压力性损伤	pressure injury
+软骨	cartilage
+肋软骨	costal cartilage
+耳软骨	ear cartilage
+假体	implant
+硅胶	silicone
+膨体	expanded polytetrafluoroethylene
+颌面	maxillofacial
+颌面外科	maxillofacial surgery
+正颌手术	orthognathic surgery
+颅颌面	craniofacial
+颧骨	zygoma
+下颌角	mandibular angle
+面部	facial
+面部不对称	facial asymmetry
+脱发	alopecia
+雄激素性脱发	androgenetic alopecia
+毛发移植	hair transplantation
+植发	hair transplantation
+性别确认手术	gender-affirming surgery
+变性手术	gender-affirming surgery
+淋巴水肿	lymphedema
+显微外科	microsurgery
+再植	replantation
+修复	repair
+重建	reconstruction
+翻修	revision
+外貌满意度	appearance satisfaction
+术后满意度	postoperative satisfaction
+# 耳鼻咽喉头颈
+耳鼻喉	otolaryngology
+耳鼻咽喉科	otolaryngology
+鼻部	nasal
+鼻窦炎	sinusitis
+慢性鼻窦炎	chronic rhinosinusitis
+鼻息肉	nasal polyps
+过敏性鼻炎	allergic rhinitis
+变应性鼻炎	allergic rhinitis
+鼻炎	rhinitis
+鼻塞	nasal obstruction
+嗅觉	olfaction
+嗅觉障碍	olfactory dysfunction
+鼻内镜	nasal endoscopy
+鼻内镜手术	endoscopic sinus surgery
+鼻出血	epistaxis
+扁桃体	tonsil
+扁桃体切除术	tonsillectomy
+腺样体	adenoid
+睡眠呼吸暂停	sleep apnea
+阻塞性睡眠呼吸暂停	obstructive sleep apnea
+打鼾	snoring
+中耳炎	otitis media
+听力损失	hearing loss
+耳聋	hearing loss
+突发性耳聋	sudden sensorineural hearing loss
+耳鸣	tinnitus
+眩晕	vertigo
+人工耳蜗	cochlear implant
+喉癌	laryngeal cancer
+鼻咽癌	nasopharyngeal carcinoma
+甲状腺	thyroid
+甲状腺癌	thyroid cancer
+甲状腺结节	thyroid nodules
+头颈癌	head and neck cancer
+头颈部肿瘤	head and neck cancer
+声带	vocal cord
+面神经	facial nerve
+面瘫	facial paralysis
+面神经麻痹	facial nerve palsy
+贝尔麻痹	bell palsy
+# 常见疾病
+癌症	cancer
+肿瘤	tumor
+恶性肿瘤	malignant tumor
+肺癌	lung cancer
+非小细胞肺癌	non-small cell lung cancer
+乳腺癌	breast cancer
+胃癌	gastric cancer
+肝癌	liver cancer
+肝细胞癌	hepatocellular carcinoma
+结直肠癌	colorectal cancer
+结肠癌	colon cancer
+宫颈癌	cervical cancer
+卵巢癌	ovarian cancer
+前列腺癌	prostate cancer
+胰腺癌	pancreatic cancer
+食管癌	esophageal cancer
+膀胱癌	bladder cancer
+肾癌	renal cell carcinoma
+黑色素瘤	melanoma
+皮肤癌	skin cancer
+基底细胞癌	basal cell carcinoma
+鳞状细胞癌	squamous cell carcinoma
+淋巴瘤	lymphoma
+白血病	leukemia
+转移	metastasis
+化疗	chemotherapy
+放疗	radiotherapy
+靶向治疗	targeted therapy
+免疫治疗	immunotherapy
+免疫检查点抑制剂	immune checkpoint inhibitors
+高血压	hypertension
+糖尿病	diabetes
+2型糖尿病	type 2 diabetes
+1型糖尿病	type 1 diabetes
+肥胖	obesity
+超重	overweight
+代谢综合征	metabolic syndrome
+冠心病	coronary heart disease
+心肌梗死	myocardial infarction
+心力衰竭	heart failure
+心衰	heart failure
+心房颤动	atrial fibrillation
+房颤	atrial fibrillation
+动脉粥样硬化	atherosclerosis
+脑卒中	stroke
+卒中	stroke
+中风	stroke
+缺血性脑卒中	ischemic stroke
+脑出血	intracerebral hemorrhage
+帕金森病	parkinson disease
+癫痫	epilepsy
+偏头痛	migraine
+头痛	headache
+慢性阻塞性肺疾病	chronic obstructive pulmonary disease
+慢阻肺	chronic obstructive pulmonary disease
+哮喘	asthma
+肺炎	pneumonia
+新冠肺炎	COVID-19
+新冠	COVID-19
+新型冠状病毒	SARS-CoV-2
+结核	tuberculosis
+肺结核	pulmonary tuberculosis
+艾滋病	HIV
+乙肝	hepatitis B
+乙型肝炎	hepatitis B
+丙肝	hepatitis C
+肝硬化	liver cirrhosis
+脂肪肝	fatty liver
+非酒精性脂肪性肝病	nonalcoholic fatty liver disease
+慢性肾病	chronic kidney disease
+慢性肾脏病	chronic kidney disease
+肾衰竭	renal failure
+透析	dialysis
+骨质疏松	osteoporosis
+骨折	fracture
+骨关节炎	osteoarthritis
+类风湿关节炎	rheumatoid arthritis
+痛风	gout
+系统性红斑狼疮	systemic lupus erythematosus
+银屑病	psoriasis
+特应性皮炎	atopic dermatitis
+湿疹	eczema
+痤疮	acne
+玫瑰痤疮	rosacea
+白癜风	vitiligo
+黄褐斑	melasma
+荨麻疹	urticaria
+脓毒症	sepsis
+感染	infection
+手术部位感染	surgical site infection
+感染率	infection rate
+抗生素	antibiotics
+抗菌药物	antimicrobial agents
+耐药	drug resistance
+疫苗	vaccine
+接种	vaccination
+贫血	anemia
+多囊卵巢综合征	polycystic ovary syndrome
+不孕症	infertility
+不孕	infertility
+早产	preterm birth
+子痫前期	preeclampsia
+妊娠期糖尿病	gestational diabetes
+妊娠	pregnancy
+剖宫产	cesarean section
+产后抑郁	postpartum depression
+更年期	menopause
+绝经	menopause
+子宫内膜异位症	endometriosis
+青光眼	glaucoma
+白内障	cataract
+近视	myopia
+干眼	dry eye
+糖尿病视网膜病变	diabetic retinopathy
+牙周炎	periodontitis
+龋齿	dental caries
+口腔	oral
+种植牙	dental implants
+# 手术与围手术期
+手术	surgery
+外科	surgery
+术前	preoperative
+术后	postoperative
+围手术期	perioperative
+麻醉	anesthesia
+局部麻醉	local anesthesia
+全身麻醉	general anesthesia
+疼痛	pain
+术后疼痛	postoperative pain
+镇痛	analgesia
+术后恶心呕吐	postoperative nausea and vomiting
+加速康复外科	enhanced recovery after surgery
+术后谵妄	postoperative delirium
+谵妄	delirium
+出血	bleeding
+血肿	hematoma
+水肿	edema
+肿胀	swelling
+复发	recurrence
+微创	minimally invasive
+腹腔镜	laparoscopic
+机器人手术	robotic surgery
+内镜	endoscopic
+移植	transplantation
+器官移植	organ transplantation
+肾移植	kidney transplantation
+肝移植	liver transplantation
+关节置换	arthroplasty
+膝关节置换	total knee arthroplasty
+髋关节置换	total hip arthroplasty
+护理	nursing
+干预	intervention
+康复	rehabilitation
+康复训练	rehabilitation training
+随访	follow-up
+# 解剖与基础医学
+鼻	nose
+皮肤	skin
+肌肉	muscle
+神经	nerve
+血管	blood vessel
+心脏	heart
+肝脏	liver
+肾脏	kidney
+大脑	brain
+脊髓	spinal cord
+脊柱	spine
+颈椎	cervical spine
+腰椎	lumbar spine
+膝关节	knee joint
+髋关节	hip joint
+肩关节	shoulder joint
+细胞	cell
+干细胞	stem cells
+间充质干细胞	mesenchymal stem cells
+成纤维细胞	fibroblasts
+胶原	collagen
+外泌体	exosomes
+基因	gene
+基因表达	gene expression
+基因组	genome
+测序	sequencing
+蛋白质	protein
+表达	expression
+信号通路	signaling pathway
+通路	pathway
+炎症	inflammation
+免疫	immune
+代谢	metabolism
+氧化应激	oxidative stress
+细胞凋亡	apoptosis
+自噬	autophagy
+铁死亡	ferroptosis
+纤维化	fibrosis
+血管生成	angiogenesis
+肠道菌群	gut microbiota
+微生物组	microbiome
+衰老	aging
+老化	aging
+皮肤老化	skin aging
+光老化	photoaging
+动物模型	animal model
+小鼠	mice
+大鼠	rats
+体外	in vitro
+体内	in vivo
+病理	pathology
+影像	imaging
+磁共振	magnetic resonance imaging
+核磁共振	magnetic resonance imaging
+超声	ultrasound
+x线	x-ray
+放射	radiation
+辐射	radiation
+核医学	nuclear medicine
+# 药物与治疗
+药物	drug
+用药依从性	medication adherence
+依从性	adherence
+维生素d	vitamin D
+二甲双胍	metformin
+阿司匹林	aspirin
+他汀	statins
+胰岛素	insulin
+激素	hormone
+糖皮质激素	glucocorticoids
+雌激素	estrogen
+睾酮	testosterone
+氨甲环酸	tranexamic acid
+利多卡因	lidocaine
+中医	traditional chinese medicine
+中药	chinese herbal medicine
+针灸	acupuncture
+针刺	acupuncture
+推拿	massage
+营养	nutrition
+饮食	diet
+运动	exercise
+体力活动	physical activity
+体育锻炼	physical activity
+健康教育	health education
+健康素养	health literacy
+知识	knowledge
+态度	attitudes
+行为	behavior
+知信行	knowledge attitude practice
+护理质量	quality of care
+患者安全	patient safety

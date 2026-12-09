@@ -112,10 +112,12 @@
 | 功能 | 说明 |
 |---|---|
 | 检索框 | 关键词 / 标题 / DOI；`/` 键聚焦；支持 `?q=` 打开即检索 |
-| 数据源开关 | 6 个源，默认除 arXiv 外全选，记住上次选择（localStorage） |
+| 数据源开关 | 默认不勾选 arXiv 和 Europe PMC，记住上次选择（localStorage） |
 | 学校平台快捷入口 | 检索后显示 3.2 的链接（不可检索的点击即复制检索词） |
 | 结果列表 | 标题（链接到 `landing`）、作者（超过 6 位显示「等 N 人」）、期刊、年份、被引、DOI、PMID、来源、是否有开放全文、摘要（默认折叠，可展开） |
-| 前端筛选排序 | 综合 / 最新 / 被引最多；只看开放全文；只看有摘要；年份区间 |
+| 排序筛选 | 综合 / 最新 / 被引最多、年份区间交给后端重新检索；只看开放全文、只看有摘要在前端筛选 |
+| 勾选导出 | 勾选多篇 → 导出 RIS / BibTeX、打包下载开放全文 |
+| 相关文献 | 抽屉里：被引用 / 参考文献 / 相似文献（`/api/related`） |
 | 各源状态 | 每个源返回条数，失败显示「超时 / 出错」 |
 | 单篇「获取全文」 | 调 3.3 + 3.4，分三块：① 开放全文（下载按钮 + 各来源链接）② 学校数据库（经网关）③ 出版商原文（经网关打开 + CARSI 机构登录） |
 | 引用 | 生成 GB/T 7714 期刊格式并复制 |
@@ -154,6 +156,35 @@
 | `results[].trial` | 临床试验信息：`nct, status, type, phase, conditions, enrollment, has_results` |
 
 数据源新增 `doaj`、`core`（`/api/config` 的 `core_key` 为 false 时禁用该开关）、`ctgov`（临床试验）。
+
+## 排序、年份、翻页、中文（新版后端）
+
+`/api/search` 和 `/api/search/stream` 新增参数：
+
+| 参数 | 说明 |
+|---|---|
+| `sort` | `rel`（默认，综合）/ `year`（最新）/ `cited`（被引最多）；由各数据源排序，后端再合并 |
+| `y1`、`y2` | 年份区间（1800–2100），交给各数据源筛选；DOI 精确查找不受限制 |
+| `page` | 第几页（1–20），每个数据源取 `n` 条的下一页 |
+| `xl` | 默认 `true`：中文检索词按词表译成英文一起检索；`false` 只用中文原词 |
+
+返回新增：`sort, y1, y2, page, n`；`more`（还有下一页）；`translated`（`{terms, pairs:[[中文,英文]], untranslated}`，没有中文或没译出来时为 `null`）；`results[].score`（综合排序得分）。
+
+## 相关文献 `/api/related?doi=<DOI>`
+
+数据来自 OpenAlex，缓存 1 小时：
+
+```json
+{"found": true, "cited_by_count": 25, "references_count": 26,
+ "cited_by": [...], "references": [...], "related": [...]}
+```
+
+三个列表里的条目字段同 `results[]`（`cited_by` 取被引最多的 25 篇，`references` 最多 50 篇，`related` 最多 20 篇）。OpenAlex 没有这篇时返回 `{"found": false}`。
+
+## 前端功能（新版）
+
+- 勾选、导出 RIS / BibTeX、打包下载开放全文（浏览器逐篇调 `/api/download`，在本地合成 zip，最多 50 篇）都在前端完成，后端无需新接口。
+- 已选文献存在 `localStorage`（`ls.sel`），跨检索保留。
 
 ## 流式检索 `/api/search/stream`
 

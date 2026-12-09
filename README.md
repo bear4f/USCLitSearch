@@ -2,7 +2,11 @@
 
 给小范围同学自用的文献检索平台：一次检索多个学术库，开放全文直接下载，付费全文经**南华大学智能资源网关**、用**每个人自己的校园账号**打开。
 
-- **检索来源**：OpenAlex、Crossref、PubMed、Europe PMC、DOAJ、CORE、ClinicalTrials.gov（临床试验）、arXiv、Semantic Scholar，合并去重。
+- **检索来源**：OpenAlex、Crossref、PubMed、Europe PMC、DOAJ、CORE、ClinicalTrials.gov（临床试验）、arXiv、Semantic Scholar，合并去重。Europe PMC 和 arXiv 默认不勾选（前者常常很慢）。
+- **排序、年份、翻页**：交给各数据源去做（「最新发表」「被引最多」和年份区间会重新检索），「加载更多」取各源的下一页。「综合」排序按标题/摘要命中、多源收录、各源自身排名、年均被引和新近程度打分。
+- **中文检索**：内置医学中英词表 [`glossary_zh_en.tsv`](glossary_zh_en.tsv)，中文检索词自动译成英文一起检索（OpenAlex、Crossref 同时用中文原词），不调用任何外部翻译服务。
+- **导出与批量下载**：勾选多篇（可跨多次检索攒一批），一键导出 RIS（EndNote / Zotero / NoteExpress）或 BibTeX；有开放全文的打包成一个 zip，下载不到的列在压缩包里的清单中。
+- **相关文献**：「获取全文」抽屉里列出被引用、参考文献、相似文献（OpenAlex 数据），点标题即可检索那一篇。
 - **开放全文**：Unpaywall、OpenAlex、Europe PMC、DOAJ、CORE 汇总开放 PDF，服务器下载、校验并缓存。
 - **学校数据库**：生成 `yglib.usc.edu.cn/go?url=…` 网关链接，直达知网、超星发现、EBSCO、本地 PubMed、中科医库、纬度文献互助等，在你自己的浏览器里登录。
 - **引用**：一键复制 GB/T 7714 格式。
@@ -15,6 +19,9 @@
 | `10.1093/asjof/ojag043 10.7759/cureus.5283` | 多个 DOI 一起查，按输入顺序列出；查不到的会单独提示 |
 | `rhinoplasty; anxiety; depression` | **多关键词同时命中**：用 `;` `，` `、` `\|` 或 `AND` 分隔，命中越多越靠前，可勾选「只看全部关键词命中」 |
 | `rhinoplasty patient satisfaction` | 普通关键词检索 |
+| `鼻整形术后焦虑` | **中文**：按词表译成 `rhinoplasty postoperative anxiety` 一起检索，界面上显示对照，可切换「只查中文原词」 |
+
+词表是纯文本，一行一条 `中文<Tab>英文`，`#` 开头为注释；缺词时直接往里加，`litsearch update` 后生效。
 
 > 服务器**不保存、不代用**任何人的网关账号密码；网关登录只发生在每个使用者自己的浏览器里。请遵守学校电子资源使用规定，不要批量下载。
 
