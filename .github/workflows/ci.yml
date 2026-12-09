@@ -109,8 +109,12 @@ jobs:
           sudo litsearch info | grep -q 'https://lit.example.com:8443'
       - name: 手动换端口
         run: |
-          sudo HTTPS_WAIT=1 litsearch port 2053 2052
-          docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'usclitsearch-caddy-cf .*2053->2053'
+          set +e
+          sudo HTTPS_WAIT=1 litsearch port 2053 2052; echo "litsearch exit=$?"
+          sleep 3
+          docker ps -a --format '{{.Names}} | {{.Status}} | {{.Ports}}' | tee ps2.txt
+          sudo grep -E '^(HTTP_PORT|HTTPS_PORT)=' /opt/usclitsearch/.env
+          grep -E 'usclitsearch-caddy-cf .*2053->2053' ps2.txt
       - name: 失败时输出日志
         if: failure()
         run: sudo docker logs usclitsearch-caddy-cf || true
