@@ -112,6 +112,7 @@ curl -fsSL https://raw.githubusercontent.com/bear4f/USCLitSearch/main/install.sh
 | `CF_API_TOKEN` | Cloudflare API Token（`HTTPS_MODE=cloudflare` 时需要） |
 | `CORE_API_KEY` | [CORE](https://core.ac.uk/services/api) 免费申请；不填则 CORE 不可用 |
 | `S2_API_KEY` | [Semantic Scholar](https://www.semanticscholar.org/product/api) Key；不填时常被限流 |
+| `NCBI_API_KEY` | [NCBI](https://account.ncbi.nlm.nih.gov/settings/) Key，可选；不填时 PubMed 每秒最多 3 次请求，服务器会自动排队 |
 | `CONTACT_EMAIL` | 你的邮箱，启用 Unpaywall 并进入 OpenAlex / Crossref 优先队列 |
 | `OPENALEX_API_KEY` | 可选 |
 | `GATEWAY_BASE` | 学校网关地址，默认 `https://yglib.usc.edu.cn` |

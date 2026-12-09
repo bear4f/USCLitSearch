@@ -40,6 +40,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "").strip()
 OPENALEX_API_KEY = os.getenv("OPENALEX_API_KEY", "").strip()
 S2_API_KEY = os.getenv("S2_API_KEY", "").strip()
+NCBI_API_KEY = os.getenv("NCBI_API_KEY", "").strip()   # 可选：PubMed 限速从每秒 3 次提高到 10 次
 CORE_API_KEY = os.getenv("CORE_API_KEY", "").strip()
 GATEWAY_BASE = os.getenv("GATEWAY_BASE", "https://yglib.usc.edu.cn").rstrip("/")
 
@@ -222,19 +223,41 @@ def _crossref_item(it: dict) -> dict:
     )
 
 
+_NCBI_LOCK = asyncio.Lock()
+_NCBI_LAST = 0.0
+
+
+async def ncbi_get(c: httpx.AsyncClient, url: str, params: dict) -> httpx.Response:
+    """PubMed E-utilities 无 Key 时每秒最多 3 次：整个服务排队错开发送，遇到 429 等一下再试一次。"""
+    global _NCBI_LAST
+    params = {**params, "tool": "litsearch", **({"api_key": NCBI_API_KEY} if NCBI_API_KEY else {})}
+    gap = 0.12 if NCBI_API_KEY else 0.4
+    for attempt in range(3):
+        async with _NCBI_LOCK:
+            wait = _NCBI_LAST + gap - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            _NCBI_LAST = time.monotonic()
+        r = await c.get(url, params=params)
+        if r.status_code != 429 or attempt == 2:
+            break
+        _NCBI_LAST = time.monotonic() + 1.0   # 被限流：后面排队的请求也一起往后推
+        await asyncio.sleep(1.2 * (attempt + 1))
+    r.raise_for_status()
+    return r
+
+
 async def src_pubmed(c: httpx.AsyncClient, q: str, n: int, o: Opt = NOOPT) -> list[dict]:
     eu = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
     p = {"db": "pubmed", "term": q, "retmax": n, "retstart": o.off(n), "retmode": "json",
          "sort": "pub_date" if o.sort == "year" else "relevance"}   # PubMed 不支持按被引排序
     if o.y1 or o.y2:
         p.update(datetype="pdat", mindate=str(o.y1 or 1800), maxdate=str(o.y2 or 3000))
-    r = await c.get(f"{eu}/esearch.fcgi", params=p)
-    r.raise_for_status()
+    r = await ncbi_get(c, f"{eu}/esearch.fcgi", p)
     ids = r.json()["esearchresult"]["idlist"]
     if not ids:
         return []
-    r = await c.get(f"{eu}/esummary.fcgi", params={"db": "pubmed", "id": ",".join(ids), "retmode": "json"})
-    r.raise_for_status()
+    r = await ncbi_get(c, f"{eu}/esummary.fcgi", {"db": "pubmed", "id": ",".join(ids), "retmode": "json"})
     res = r.json()["result"]
     out = []
     for pid in res.get("uids", []):
